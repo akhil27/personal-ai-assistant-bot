@@ -8,6 +8,37 @@ import type {
 
 const GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models";
 
+// Short per-instance cooldown so repeated requests skip temporarily overloaded
+// or rate-limited models and still automatically retry the best model once it recovers.
+const modelCooldownUntil = new Map<string, number>();
+
+export function markModelUnavailable(model: string, status?: number): void {
+  const ttlMs = status === 429 ? 10 * 60_000 : 3 * 60_000;
+  modelCooldownUntil.set(model, Date.now() + ttlMs);
+}
+
+export function clearModelCooldown(model: string): void {
+  modelCooldownUntil.delete(model);
+}
+
+export function orderedCandidateModels(
+  models: string[],
+  preferredModel?: string,
+  now = Date.now(),
+): string[] {
+  const unique = [
+    ...new Set([preferredModel, ...models].filter((m): m is string => Boolean(m))),
+  ];
+  const healthy: string[] = [];
+  const cooling: string[] = [];
+  for (const model of unique) {
+    const until = modelCooldownUntil.get(model) ?? 0;
+    if (until > now) cooling.push(model);
+    else healthy.push(model);
+  }
+  return [...healthy, ...cooling];
+}
+
 export interface GeminiOptions {
   system: string;
   prompt: string;
@@ -26,12 +57,12 @@ function candidateModels(): string[] {
   ];
 }
 
-function modelTimeoutMs(model: string): number {
-  // The newest preview/latest models are sometimes queued under heavy demand.
-  // Keep their attempts short so we fail over to a free fallback quickly.
-  if (/3\.8/.test(model)) return 20_000;
-  if (/flash-lite/.test(model)) return 55_000;
-  return 35_000;
+function modelTimeoutMs(model: string, interactive = false): number {
+  if (/flash-lite/.test(model)) return interactive ? 20_000 : 45_000;
+  if (interactive) return 6_000;
+  // Non-lite preview/latest models sometimes queue under heavy demand;
+  // fail over quickly to the next best available free model.
+  return 12_000;
 }
 
 async function geminiRequest(
@@ -61,6 +92,9 @@ async function geminiRequest(
       console.error(
         `Gemini ${model} request failed (${res.status}): ${body.slice(0, 300)}`,
       );
+      if (res.status === 429 || res.status >= 500) {
+        markModelUnavailable(model, res.status);
+      }
       return null;
     }
     const data = (await res.json()) as {
@@ -70,9 +104,11 @@ async function geminiRequest(
       .map((p) => p.text ?? "")
       .join("")
       .trim();
+    if (text) clearModelCooldown(model);
     return text || null;
   } catch (error) {
     console.error(`Gemini ${model} request error:`, error);
+    markModelUnavailable(model);
     return null;
   }
 }
@@ -121,14 +157,10 @@ export async function geminiToolStep(options: {
 }): Promise<{ content: GeminiContent; model: string } | null> {
   const key = getGeminiKey();
   if (!key) return null;
-  const defaults = candidateModels();
-  const models = options.preferredModel
-    ? [options.preferredModel, ...defaults.filter((m) => m !== options.preferredModel)]
-    : defaults;
+  const models = orderedCandidateModels(candidateModels(), options.preferredModel);
 
   for (const model of models) {
     try {
-      const timeoutMs = /flash-lite/.test(model) ? 25_000 : 8_000;
       const res = await fetch(
         `${GEMINI_ENDPOINT}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
         {
@@ -142,7 +174,7 @@ export async function geminiToolStep(options: {
               temperature: options.temperature ?? 0.2,
             },
           }),
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: AbortSignal.timeout(modelTimeoutMs(model, true)),
         },
       );
       if (!res.ok) {
@@ -150,6 +182,9 @@ export async function geminiToolStep(options: {
         console.error(
           `Gemini tool ${model} failed (${res.status}): ${body.slice(0, 300)}`,
         );
+        if (res.status === 429 || res.status >= 500) {
+          markModelUnavailable(model, res.status);
+        }
         continue;
       }
       const data = (await res.json()) as {
@@ -157,10 +192,12 @@ export async function geminiToolStep(options: {
       };
       const content = data.candidates?.[0]?.content;
       if (content?.parts?.length) {
+        clearModelCooldown(model);
         return { content, model };
       }
     } catch (error) {
       console.error(`Gemini tool ${model} error:`, error);
+      markModelUnavailable(model);
     }
   }
   return null;
@@ -169,7 +206,7 @@ export async function geminiToolStep(options: {
 export async function geminiGenerate(options: GeminiOptions): Promise<string | null> {
   const key = getGeminiKey();
   if (!key) return null;
-  for (const model of candidateModels()) {
+  for (const model of orderedCandidateModels(candidateModels())) {
     const text = await geminiRequest(model, key, options);
     if (text) return text;
   }

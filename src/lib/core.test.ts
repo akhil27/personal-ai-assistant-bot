@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { buildFallbackSearchQuery } from "@/lib/agent";
-import { fallbackInboxAnalysis, heuristicAnalysis, stylePromptText } from "@/lib/ai";
+import {
+  clearModelCooldown,
+  fallbackInboxAnalysis,
+  heuristicAnalysis,
+  markModelUnavailable,
+  orderedCandidateModels,
+  stylePromptText,
+} from "@/lib/ai";
 import {
   formatBriefing,
   formatDriveFiles,
@@ -438,5 +445,29 @@ describe("mailbox, drive, and voice helpers", () => {
     expect(invoice).toContain("invoice");
     expect(invoice).toContain("acme");
     expect(invoice).toContain("newer_than:7d");
+  });
+
+  it("deprioritizes cooled-down Gemini models and restores them after recovery", () => {
+    const models = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite"];
+    clearModelCooldown("gemini-3.8-flash");
+    clearModelCooldown("gemini-3.7-flash");
+    clearModelCooldown("gemini-3.5-flash-lite");
+
+    expect(orderedCandidateModels(models)).toEqual(models);
+
+    markModelUnavailable("gemini-3.8-flash", 503);
+    markModelUnavailable("gemini-3.7-flash", 429);
+    expect(orderedCandidateModels(models)).toEqual([
+      "gemini-3.5-flash-lite",
+      "gemini-3.8-flash",
+      "gemini-3.7-flash",
+    ]);
+
+    clearModelCooldown("gemini-3.8-flash");
+    expect(orderedCandidateModels(models)).toEqual([
+      "gemini-3.8-flash",
+      "gemini-3.5-flash-lite",
+      "gemini-3.7-flash",
+    ]);
   });
 });

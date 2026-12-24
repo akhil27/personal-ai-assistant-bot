@@ -18,7 +18,7 @@ Built with **Next.js App Router**, the **Vercel Chat SDK** (`chat` + `@chat-adap
 - **Manual drafting**: `draft a reply to <sender|email|latest> [about ...]` (including older emails outside the last 14 days) and `draft an email to <address> about <topic>`.
 - **Calendar & Drive monitoring**: Calendar events (next 48h; next 24h for alerts) and Drive listing/search (`drive`, `search drive <query>`), excluding the apps-script bridge project itself.
 - **Commands**: `read all my emails`, `inbox`, `sent`, `drafts`, `search <query>`, `drive`, `learn my voice`, `my writing style`, `brief me`, `important`, `calendar`, `draft ...`, `status`, `help`, plus a freeform chat fallback.
-- **Resilient AI**: newest free-tier Gemini model first (`gemini-3.8-flash`), then free fallbacks (`gemini-3.7-flash`, `gemini-3.5-flash-lite`), then deterministic heuristics if the API is unavailable or rate-limited.
+- **Resilient AI**: newest free-tier Gemini model first (`gemini-3.8-flash`), then free fallbacks (`gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`) with automatic per-model cooldowns (skips temporarily `503`/timed-out/`429` models and retries them once recovered), then deterministic heuristics if all models are unavailable.
 - **Owner-only**: verifies the Google Chat webhook (OIDC / service-account JWT) and restricts commands to `OWNER_EMAIL` (or the first bound Chat user when email is absent).
 
 ---
@@ -83,7 +83,7 @@ Copy `.env.example` to `.env.local` for local development and configure the same
 | `GMAIL_APPS_SCRIPT_URL` / `GMAIL_APPS_SCRIPT_SECRET` | recommended | Apps Script bridge for Gmail + Calendar + Drive |
 | `GEMINI_API_KEY` | yes | Free-tier Google AI Studio key |
 | `GEMINI_MODEL` | no | Default `gemini-3.8-flash` |
-| `GEMINI_FALLBACK_MODELS` | no | Default `gemini-3.7-flash,gemini-3.5-flash-lite` |
+| `GEMINI_FALLBACK_MODELS` | no | Default `gemini-3.7-flash,gemini-3.6-flash,gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite` |
 | `REDIS_URL` | prod | Upstash Redis (free tier via Vercel Marketplace) |
 | `CRON_SECRET` | yes | Protects `/api/cron/daily`; Vercel Cron sends it as Bearer |
 | `AUTO_DRAFT` | no | Set `false` to disable automatic draft creation |

@@ -425,7 +425,7 @@ CRITICAL RULES:
   1. \`(recruiter OR "hiring manager" OR "talent acquisition" OR "talent partner" OR staffing OR headhunter OR interview OR "reaching out") newer_than:30d -in:spam -in:trash\`
   2. If that looks dominated by automated job alerts (LinkedIn/Indeed/Glassdoor/ZipRecruiter), run a second search excluding them: \`(recruiter OR "hiring manager" OR "talent acquisition" OR interview OR "next steps" OR "phone screen" OR "coding assessment") newer_than:30d -from:jobalerts-noreply -from:noreply -in:spam -in:trash\`
   If snippets aren't clear, call \`read_emails\` on the top promising ones. Clearly separate **real human recruiter / hiring manager outreach** from automated job-board digests.
-- When citing emails or Drive files, include clickable Markdown links using the exact URL returned by the tool: \`[Subject](link)\` or \`[File name](link)\`.
+- When citing emails or Drive files, link the **email subject** or **file name** directly using the exact \`https://...\` URL returned by the tool: \`[Subject](https://mail.google.com/...)\` or \`[File name](https://drive.google.com/...)\`. Do NOT use \`mailto:\` links instead of the Gmail link.
 - Only call \`create_draft_reply\` or \`create_new_draft\` when the user explicitly asks to draft or create an email/reply.
 ${styleText ? `\n${config.ownerName}'s learned writing voice (use this when drafting emails):\n${styleText}\n` : ""}
 Keep answers concise, clear, scannable, and formatted for Google Chat (*bold*, bullet points, clickable links).`;
