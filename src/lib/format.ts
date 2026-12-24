@@ -2,10 +2,15 @@ import { config } from "@/lib/config";
 import type {
   BriefingResult,
   CalendarEvent,
+  DriveFile,
   DraftResult,
   EmailAnalysis,
   EmailMessage,
+  MailboxFolder,
+  MailboxStats,
+  MailSummary,
   WorkspaceSnapshot,
+  WritingStyleProfile,
 } from "@/lib/types";
 
 export type AssistantCommand =
@@ -14,6 +19,10 @@ export type AssistantCommand =
   | { type: "agenda" }
   | { type: "status" }
   | { type: "help" }
+  | { type: "mailbox"; folder: MailboxFolder; query?: string; limit?: number }
+  | { type: "drive"; query?: string; limit?: number }
+  | { type: "voiceLearn" }
+  | { type: "voiceShow" }
   | { type: "draftReply"; target: string; instruction?: string }
   | { type: "draftNew"; to: string; instruction: string }
   | { type: "chat"; text: string };
@@ -29,18 +38,52 @@ export function stripLeadingMention(text: string): string {
   return trimmed;
 }
 
+/** Removes polite lead-ins so "can you read all my emails?" parses as a command. */
+export function stripPolitePrefixes(text: string): string {
+  let current = text.trim();
+  const prefix =
+    /^(?:(?:hey|hi|hello|ok(?:ay)?|so)\b[,.!]?\s+|(?:please|pls)\b[,]?\s+|(?:can|could|would|will)\s+you(?:\s+please)?\s+|(?:can|could)\s+you\s+help\s+me(?:\s+with)?\s+|i\s+(?:want|need|would\s+like)\s+you\s+to\s+|go\s+ahead\s+and\s+)/i;
+  for (let i = 0; i < 5; i += 1) {
+    const next = current.replace(prefix, "").trim();
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+function parseLimit(raw: string | undefined, fallback: number): number {
+  const n = raw ? Number(raw) : NaN;
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(3, Math.min(40, Math.round(n)));
+}
+
+function cleanTarget(raw: string): string {
+  return raw.replace(/[?!.]+$/, "").replace(/\s+/g, " ").trim();
+}
+
 export function parseCommand(rawText: string): AssistantCommand {
-  const text = stripLeadingMention(rawText).replace(/\s+/g, " ").trim();
+  const withoutMention = stripLeadingMention(rawText);
+  let text = stripPolitePrefixes(withoutMention).replace(/\s+/g, " ").trim();
+  // "reply in my voice" — voice is applied from the learned profile anyway.
+  text = text
+    .replace(/[,;]*\s+(?:in|using)\s+my\s+(?:own\s+)?(?:voice|writing\s+style|style)\b/gi, "")
+    .replace(/[,;]*\s+\b(?:matching|like)\s+my\s+(?:voice|writing\s+style)\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
   const lower = text.toLowerCase();
   if (!lower) return { type: "help" };
+  const originalLower = withoutMention.replace(/\s+/g, " ").trim().toLowerCase();
 
   if (
-    /^(\/?(help|start|commands?)|hi|hello|hey|what can you do\??)$/i.test(lower)
+    /^(\/?(help|start|commands?)|hi|hello|hey|what can you do\??)$/i.test(
+      originalLower,
+    ) ||
+    /^(\/?(help|commands?)|what can you do|what do you do)[?!.]*$/i.test(lower)
   ) {
     return { type: "help" };
   }
   if (
-    /^\/?(brief(ing)?(\s+me)?|email briefing|daily briefing|morning briefing|inbox summary|summari[sz]e( my)? inbox|what'?s in my inbox)[?!.]*$/i.test(
+    /^\/?(brief(ing)?(\s+me)?|email briefing|daily briefing|morning briefing|inbox summary|summari[sz]e( my)? inbox)[?!.]*$/i.test(
       lower,
     ) ||
     /\b(give me|send me|get me|show me)\b.*\b(briefing|inbox summary)\b/i.test(lower)
@@ -54,6 +97,96 @@ export function parseCommand(rawText: string): AssistantCommand {
   ) {
     return { type: "important" };
   }
+
+  // Writing voice commands.
+  if (
+    /^(?:\/?(?:learn|train|study|analy[sz]e|refresh|review|check|understand)|go\s+through|look\s+through)\b.*\b(voice|writing(?:\s+(?:style|pattern|voice))?|sent\s+(?:emails?|mail|messages?)|how\s+i\s+write)\b/i.test(
+      lower,
+    ) ||
+    /^\/?learn\b.*\bmy\b.*\b(voice|style|pattern)\b/i.test(lower)
+  ) {
+    return { type: "voiceLearn" };
+  }
+  if (
+    /^(?:\/?(?:show|view|display|check)(?:\s+me)?(?:\s+my)?\s+(?:writing\s+(?:style|voice|pattern)|voice(?:\s+profile)?|how\s+i\s+write)|(?:my|what'?s\s+my|what\s+is\s+my|check\s+my)\s+(?:writing\s+(?:style|voice|pattern)|voice(?:\s+profile)?|how\s+i\s+write))[?!.]*$/i.test(
+      lower,
+    )
+  ) {
+    return { type: "voiceShow" };
+  }
+
+  // Drive list / search.
+  const driveSearch =
+    text.match(
+      /^(?:\/?(?:search|find|look\s+for)\s+(?:in\s+)?(?:my\s+)?(?:google\s+)?drive(?:\s+(?:for\s+)?(.+?))?|\/?find\s+(.+?)\s+in\s+(?:my\s+)?(?:google\s+)?drive)[?!.]*$/i,
+    );
+  if (driveSearch) {
+    const query = cleanTarget(driveSearch[1] ?? driveSearch[2] ?? "");
+    if (!query) return { type: "drive" };
+    return { type: "drive", query };
+  }
+  const driveList =
+    text.match(
+      /^(?:\/?(?:drive|google\s+drive|my\s+drive|drive\s+files?|recent\s+drive(?:\s+files?)?)|what'?s\s+(?:in|on)\s+my\s+drive|show(?:\s+me)?(?:\s+my)?\s+drive(?:\s+files?)?|list(?:\s+my)?\s+drive(?:\s+files?)?|recent\s+drive(?:\s+files?)?)(?:\s+(\d+))?[?!.]*$/i,
+    );
+  if (driveList) {
+    return { type: "drive", limit: parseLimit(driveList[1], 15) };
+  }
+
+  // Folder-scoped mail search: "search inbox for invoice", "find in sent ...".
+  const folderSearch = text.match(
+    /^(?:\/?(?:search|find|look\s+for|scan)\s+(?:in\s+)?(?:my\s+)?(inbox|sent(?:\s+(?:emails?|mail|messages?))?|drafts?)\s+(?:for\s+)?(.+?))[?!.]*$/i,
+  );
+  if (folderSearch) {
+    const rawFolder = folderSearch[1].toLowerCase();
+    const folder: MailboxFolder = rawFolder.startsWith("sent")
+      ? "sent"
+      : rawFolder.startsWith("draft")
+        ? "drafts"
+        : "inbox";
+    return { type: "mailbox", folder, query: cleanTarget(folderSearch[2]) };
+  }
+
+  // Any-mail search: "search invoice", "find emails from Jane", "look for ...".
+  const mailSearch = text.match(
+    /^(?:\/?(?:search|find|look\s+for))\s+(?:my\s+)?(?:(?:emails?|mails?|messages?|mailbox)\s+)?(?:for\s+)?(.+?)[?!.]*$/i,
+  );
+  if (mailSearch && cleanTarget(mailSearch[1])) {
+    return { type: "mailbox", folder: "all", query: cleanTarget(mailSearch[1]) };
+  }
+
+  // Whole-mailbox overview: "read all my emails", "read inbox, sent and drafts", etc.
+  const allMail = text.match(
+    /^(?:\/?(?:(?:read|show|list|check|get|see|open|view|fetch|scan)\s+(?:me\s+)?)?(?:all|entire|every(?:thing)?)(?:\s+of)?\s+(?:my\s+)?(?:(?:inbox|sent|draft)\s+)?(?:emails?|mails?|messages?|mailbox|inbox)|(?:read|show|list|check|get|see|scan|go\s+through|open|view)\s+(?:all\s+)?(?:entire\s+)?(?:of\s+)?(?:my\s+)?(?:(?:emails?|mails?|messages?)|inbox,?\s+sent,?\s+(?:and|&)\s+drafts?))(?:\s+(\d+))?[?!.]*$/i,
+  );
+  if (allMail) {
+    return { type: "mailbox", folder: "all", limit: parseLimit(allMail[1], 10) };
+  }
+
+  // Inbox list.
+  const inbox = text.match(
+    /^(?:\/?(?:inbox|my\s+inbox|all\s+inbox|read(?:\s+my)?\s+inbox|show(?:\s+me)?(?:\s+my)?\s+inbox|list(?:\s+my)?\s+inbox|check(?:\s+my)?\s+inbox|what'?s\s+in\s+my\s+inbox|open(?:\s+my)?\s+inbox)(?:\s+(\d+))?)[?!.]*$/i,
+  );
+  if (inbox) {
+    return { type: "mailbox", folder: "inbox", limit: parseLimit(inbox[1], 20) };
+  }
+
+  // Sent list.
+  const sent = text.match(
+    /^(?:\/?(?:sent|my\s+sent(?:\s+(?:emails?|mail|messages?))?|sent\s+(?:emails?|mail|messages?)|read(?:\s+my)?\s+sent(?:\s+(?:emails?|mail))?|show(?:\s+me)?(?:\s+my)?\s+sent(?:\s+(?:emails?|mail))?|list(?:\s+my)?\s+sent(?:\s+(?:emails?|mail))?|check(?:\s+my)?\s+sent(?:\s+(?:emails?|mail))?|emails?\s+i(?:\s+have)?\s+sent|messages?\s+i(?:\s+have)?\s+sent)(?:\s+(\d+))?)[?!.]*$/i,
+  );
+  if (sent) {
+    return { type: "mailbox", folder: "sent", limit: parseLimit(sent[1], 20) };
+  }
+
+  // Drafts list (plural only; "draft ..." remains a draft-creation command).
+  const drafts = text.match(
+    /^(?:\/?(?:drafts|my\s+drafts|gmail\s+drafts|saved\s+drafts|read(?:\s+my)?\s+drafts|show(?:\s+me)?(?:\s+my)?\s+drafts|list(?:\s+my)?\s+drafts|check(?:\s+my)?\s+drafts|what'?s\s+in\s+my\s+drafts|open(?:\s+my)?\s+drafts)(?:\s+(\d+))?)[?!.]*$/i,
+  );
+  if (drafts) {
+    return { type: "mailbox", folder: "drafts", limit: parseLimit(drafts[1], 20) };
+  }
+
   if (
     /^\/?(calendar|agenda|schedule|events?|upcoming)(\s+(today|tomorrow|events?|meetings?|schedule))?[?!.]*$/i.test(
       lower,
@@ -67,25 +200,36 @@ export function parseCommand(rawText: string): AssistantCommand {
   }
   if (/^\/?status$/i.test(lower)) return { type: "status" };
 
-  // "draft [a] reply to <target> [about|saying ...]"
+  // "draft [a] reply to <target> [about|saying ...]" (and natural variants).
+  const instructionTail =
+    "(?:\\s+(?:saying|about|with|that|asking|mentioning|telling(?:\\s+\\w+)?(?:\\s+that)?)\\s+([\\s\\S]+))?$";
   const replyMatch =
     text.match(
-      /^(?:\/?draft\s+(?:a\s+|an\s+)?(?:reply|response)|reply)\s+(?:to|for)\s+(.+?)(?:\s+(?:saying|about|with|that|asking|mentioning)\s+([\s\S]+))?$/i,
+      new RegExp(
+        `^(?:\\/?(?:draft|write|make|create|compose|prepare))\\s+(?:me\\s+)?(?:a\\s+|an\\s+)?(?:(?:new\\s+)?(?:email|mail|message|note|draft)\\s+)?(?:replying|reply|response)\\s+(?:to|for)\\s+(.+?)${instructionTail}`,
+        "i",
+      ),
     ) ??
     text.match(
-      /^(?:\/?draft|write)\s+(?:a\s+|an\s+)?(?:reply|response)\s+(?:to|for)\s+(.+?)(?:\s+(?:saying|about|with|that|asking|mentioning)\s+([\s\S]+))?$/i,
+      new RegExp(
+        `^(?:\\/?(?:draft|write|make|create|compose|prepare))\\s+(?:me\\s+)?(?:a\\s+|an\\s+)?draft(?:\\s+(?:replying|reply|response))?\\s+(?:to|for)\\s+(.+?)${instructionTail}`,
+        "i",
+      ),
+    ) ??
+    text.match(
+      new RegExp(`^\\/?reply\\s+(?:to|for)\\s+(.+?)${instructionTail}`, "i"),
     );
   if (replyMatch) {
     return {
       type: "draftReply",
-      target: replyMatch[1].replace(/[.?!]+$/, "").trim(),
+      target: cleanTarget(replyMatch[1]),
       instruction: replyMatch[2]?.trim() || undefined,
     };
   }
 
   // "draft [an] [new] [email] [to] <address> [about|saying ...]"
   const newMatch = text.match(
-    /^(?:\/?draft|write|compose)\s+(?:a\s+|an\s+)?(?:new\s+)?(?:email|mail|message|note)?\s*(?:to\s+)?([^\s@]+@[^\s@]+\.[^\s@]+)(?:\s+(?:about|saying|regarding|with|that)\s+([\s\S]+))?$/i,
+    /^(?:\/?(?:draft|write|compose|make|create|prepare))\s+(?:me\s+)?(?:a\s+|an\s+)?(?:(?:new|quick|short|fresh)\s+)?(?:(?:email|mail|message|note|draft)\s+)*(?:to\s+|for\s+)?([^\s@]+@[^\s@]+\.[^\s@]+)(?:\s+(?:about|saying|regarding|with|that|telling(?:\s+\w+)?(?:\s+that)?)\s+([\s\S]+))?$/i,
   );
   if (newMatch) {
     return {
@@ -98,10 +242,16 @@ export function parseCommand(rawText: string): AssistantCommand {
   }
 
   // "draft an email to <name> about ..." without a valid email address.
-  const draftStart = text.match(/^\/?(?:draft|write|compose)\b([\s\S]*)$/i);
+  const draftStart = text.match(
+    /^\/?(?:draft|write|compose|make|create|prepare)\b([\s\S]*)$/i,
+  );
   if (draftStart) {
-    const rest = draftStart[1].trim();
-    const toMatch = rest.match(/\bto\s+([^,\s]+)(?:\s+(?:about|saying|regarding|that)\s+([\s\S]+))?$/i);
+    const rest = draftStart[1]
+      .replace(/^(?:me\s+)?(?:a\s+|an\s+)?(?:draft\s+)?/i, "")
+      .trim();
+    const toMatch = rest.match(
+      /\bto\s+([^,\s]+)(?:\s+(?:about|saying|regarding|that)\s+([\s\S]+))?$/i,
+    );
     if (toMatch && /@/.test(toMatch[1])) {
       return {
         type: "draftNew",
@@ -112,7 +262,13 @@ export function parseCommand(rawText: string): AssistantCommand {
     return {
       type: "draftReply",
       target: "latest",
-      instruction: rest.replace(/^(?:a\s+|an\s+)?(?:reply|response|email|mail|message)\b/i, "").trim() || undefined,
+      instruction:
+        rest
+          .replace(
+            /^(?:a\s+|an\s+)?(?:new\s+)?(?:reply|response|email|mail|message|draft)\b/i,
+            "",
+          )
+          .trim() || undefined,
     };
   }
 
@@ -344,12 +500,15 @@ export function formatImportantAlert(
   return lines.join("\n").trim();
 }
 
-export function formatDraftConfirmation(draft: DraftResult): string {
+export function formatDraftConfirmation(
+  draft: DraftResult,
+  styleNote?: string,
+): string {
   const preview = draft.preview
     .split("\n")
     .map((line) => `> ${line}`)
     .join("\n");
-  return [
+  const lines = [
     `✅ *Draft saved in Gmail* (not sent)`,
     `*To:* ${draft.to}`,
     `*Subject:* ${draft.subject}`,
@@ -357,7 +516,223 @@ export function formatDraftConfirmation(draft: DraftResult): string {
     preview,
     "",
     `[Open draft in Gmail](${draft.link})`,
-  ].join("\n");
+  ];
+  if (styleNote) lines.push(`_${styleNote}_`);
+  return lines.join("\n");
+}
+
+function formatShortDate(raw: string): string {
+  if (!raw) return "";
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return raw.slice(0, 16);
+  return date.toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "America/New_York",
+  });
+}
+
+function formatMailRow(
+  item: MailSummary,
+  index: number,
+  folder: MailboxFolder,
+): string {
+  const party =
+    folder === "sent" || folder === "drafts"
+      ? `To: ${senderLabel(item.to || "—")}`
+      : senderLabel(item.from);
+  const unreadTag = item.unread && folder !== "sent" ? " • unread" : "";
+  const when = formatShortDate(item.date);
+  const subject = item.subject || "(no subject)";
+  const snippet = item.snippet
+    ? `\n  ${item.snippet.replace(/\s+/g, " ").trim().slice(0, 110)}`
+    : "";
+  const meta = [when, unreadTag.replace(/^ • /, "")].filter(Boolean).join(" · ");
+  return `*${index + 1}. ${party}* — [${subject}](${item.link})${meta ? ` _(${meta})_` : ""}${snippet}`;
+}
+
+export function formatMailboxOverview(data: {
+  stats?: MailboxStats | null;
+  inbox: MailSummary[];
+  sent: MailSummary[];
+  drafts: MailSummary[];
+}): string {
+  const lines: string[] = [`*📬 Your Gmail mailbox*`];
+  if (data.stats) {
+    lines.push(
+      `_Inbox: ${data.stats.inbox.total} total (${data.stats.inbox.unread} unread) · Sent: ${data.stats.sent.total} · Drafts: ${data.stats.drafts.total}_`,
+    );
+  }
+  lines.push("");
+
+  const addSection = (
+    title: string,
+    items: MailSummary[],
+    folder: MailboxFolder,
+    emptyText: string,
+    moreHint: string,
+  ) => {
+    lines.push(`*${title} (${items.length} shown)*`);
+    if (!items.length) {
+      lines.push(emptyText);
+    } else {
+      items.forEach((item, index) => {
+        lines.push(formatMailRow(item, index, folder));
+      });
+      lines.push(`_${moreHint}_`);
+    }
+    lines.push("");
+  };
+
+  addSection(
+    "📥 Inbox",
+    data.inbox,
+    "inbox",
+    "No inbox messages found.",
+    'Say "inbox 30" to see more, or "search <query>" to find any email.',
+  );
+  addSection(
+    "📤 Sent",
+    data.sent,
+    "sent",
+    "No sent messages found.",
+    'Say "sent 30" to see more, or "learn my voice" so I study your writing style.',
+  );
+  addSection(
+    "📝 Drafts",
+    data.drafts,
+    "drafts",
+    "No drafts saved right now.",
+    'Say "drafts" to refresh, or "draft a reply to <sender>" to create one.',
+  );
+
+  return lines.join("\n").trim();
+}
+
+export function formatMailboxList(data: {
+  folder: MailboxFolder;
+  items: MailSummary[];
+  query?: string;
+  stats?: MailboxStats | null;
+}): string {
+  const labels: Record<MailboxFolder, string> = {
+    inbox: "📥 Inbox",
+    sent: "📤 Sent",
+    drafts: "📝 Drafts",
+    all: "📬 Mailbox",
+  };
+  let heading = labels[data.folder];
+  if (data.query) {
+    heading = `🔎 ${heading} search: "${data.query}"`;
+  } else if (data.stats) {
+    if (data.folder === "inbox") {
+      heading += ` — ${data.stats.inbox.total} total (${data.stats.inbox.unread} unread)`;
+    } else if (data.folder === "sent") {
+      heading += ` — ${data.stats.sent.total} total`;
+    } else if (data.folder === "drafts") {
+      heading += ` — ${data.stats.drafts.total} total`;
+    }
+  }
+
+  if (!data.items.length) {
+    return data.query
+      ? `*${heading}*\n\nNo emails matched "${data.query}".`
+      : `*${heading}*\n\nNothing here right now.`;
+  }
+
+  const lines = [`*${heading}*`, `_Showing ${data.items.length} most recent_`, ""];
+  data.items.forEach((item, index) => {
+    lines.push(formatMailRow(item, index, data.folder));
+  });
+  return lines.join("\n").trim();
+}
+
+export function formatDriveFiles(
+  files: DriveFile[],
+  configured: boolean,
+  query?: string,
+): string {
+  if (!configured) {
+    return "Google Drive isn't connected yet. Configure the Apps Script bridge to enable it (see *status*).";
+  }
+  const heading = query ? `📁 Drive search: "${query}"` : "📁 Google Drive — recent files";
+  if (!files.length) {
+    return query
+      ? `*${heading}*\n\nNo Drive files matched "${query}".`
+      : `*${heading}*\n\nNo files found in your Drive.`;
+  }
+  const lines = [`*${heading} (${files.length})*`, ""];
+  files.forEach((file, index) => {
+    const title = file.link ? `[${file.name}](${file.link})` : file.name;
+    const meta = [
+      file.modifiedTime ? `modified ${formatShortDate(file.modifiedTime)}` : "",
+      file.owner ? `owner ${file.owner}` : "",
+      file.shared ? "shared" : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    lines.push(`*${index + 1}.* ${title}${meta ? ` _(${meta})_` : ""}`);
+  });
+  return lines.join("\n").trim();
+}
+
+export function formatWritingStyle(
+  profile: WritingStyleProfile | null,
+  learnedJustNow = false,
+): string {
+  if (!profile) {
+    return [
+      "*✍️ Your writing voice*",
+      "",
+      "I haven't analyzed your sent emails yet.",
+      'Say *"learn my voice"* and I will read your sent emails to learn your tone, greetings, sign-offs, and writing habits. I also do this automatically the first time you ask me to draft an email.',
+    ].join("\n");
+  }
+  const lines: string[] = [
+    learnedJustNow
+      ? "*✍️ Learned your writing voice!*"
+      : "*✍️ Your writing voice profile*",
+    `_Based on ${profile.sampleCount} sent email${profile.sampleCount === 1 ? "" : "s"} · ${
+      profile.usedAi ? "Gemini analysis" : "basic analysis"
+    } · ${formatShortDate(profile.learnedAt)}_`,
+    "",
+    profile.summary,
+    "",
+    `• *Tone:* ${profile.tone}`,
+    `• *Sentence rhythm:* ${profile.sentenceLength}`,
+  ];
+  if (profile.greetings.length) {
+    lines.push(`• *Greetings:* ${profile.greetings.join(", ")}`);
+  }
+  if (profile.signOffs.length) {
+    lines.push(`• *Sign-offs:* ${profile.signOffs.join(", ")}`);
+  }
+  if (profile.formatting.length) {
+    lines.push(`• *Formatting:* ${profile.formatting.join("; ")}`);
+  }
+  if (profile.vocabulary.length) {
+    lines.push(`• *Common phrasing:* ${profile.vocabulary.join(", ")}`);
+  }
+  if (profile.quirks.length) {
+    lines.push(`• *Habits:* ${profile.quirks.join("; ")}`);
+  }
+  if (profile.avoid.length) {
+    lines.push(`• *Avoid:* ${profile.avoid.join("; ")}`);
+  }
+  if (profile.samplePhrases.length) {
+    lines.push("");
+    lines.push("*Example lines in your voice:*");
+    profile.samplePhrases.slice(0, 5).forEach((phrase) => {
+      lines.push(`> ${phrase}`);
+    });
+  }
+  lines.push("");
+  lines.push(
+    `_Every draft I create will match this voice. Say "learn my voice" anytime to refresh it._`,
+  );
+  return lines.join("\n").trim();
 }
 
 export function helpText(): string {
@@ -365,12 +740,18 @@ export function helpText(): string {
     `*Hi ${config.ownerName}! I'm your personal assistant for Gmail, Calendar & Drive.*`,
     "",
     "Here's what I can do:",
+    "• *read all my emails* — overview of your entire inbox, sent, and drafts",
+    "• *inbox* / *sent* / *drafts* — browse any folder (add a count, e.g. *inbox 30*)",
+    "• *search <query>* — search your whole mailbox (or *search sent <query>*)",
     "• *brief me* — daily briefing: important emails, calendar, and Drive changes",
     "• *important* — important unread emails and upcoming events right now",
     "• *calendar* — your next 48 hours",
-    "• *draft a reply to <sender or email>* — AI-drafted reply saved in Gmail drafts",
+    "• *drive* / *search drive <query>* — list or search Google Drive files",
+    "• *learn my voice* — study your sent emails and learn your writing style",
+    "• *my writing style* — show your learned voice profile",
+    "• *draft a reply to <sender or email>* — reply draft in your voice, saved in Gmail",
     "• *draft a reply to latest about <instructions>* — reply to the newest email",
-    "• *draft an email to <address> about <topic>* — new draft saved in Gmail",
+    "• *draft an email to <address> about <topic>* — new draft in your voice",
     "• *status* — check connections",
     "",
     "I never send email without you — everything is saved as a draft for you to review.",
@@ -387,17 +768,22 @@ export function statusText(info: {
   redis: boolean;
   autoDraft: boolean;
   lastBriefing?: string | null;
+  writingStyle?: { sampleCount: number; learnedAt: string } | null;
   ownerSpaceKnown: boolean;
 }): string {
   const mark = (ok: boolean) => (ok ? "✅ connected" : "❌ not configured");
+  const styleLine = info.writingStyle
+    ? `learned from ${info.writingStyle.sampleCount} sent emails`
+    : 'not yet — say "learn my voice"';
   return [
     `*Assistant status*`,
-    `• Gmail: ${mark(info.gmail)}`,
+    `• Gmail (inbox, sent, drafts): ${mark(info.gmail)}`,
     `• Google Calendar: ${mark(info.calendar)}`,
     `• Google Drive: ${mark(info.drive)}`,
     `• Google Chat: ${mark(info.chat)}`,
     `• Gemini AI: ${mark(info.ai)}${info.aiModel ? ` (${info.aiModel})` : ""}`,
     `• Shared state (Redis): ${mark(info.redis)}`,
+    `• Writing voice: ${styleLine}`,
     `• Auto-draft replies: ${info.autoDraft ? "on" : "off"}`,
     `• Notification space: ${info.ownerSpaceKnown ? "saved" : "not yet — send me a DM first"}`,
     `• Last briefing: ${info.lastBriefing ?? "never"}`,

@@ -16,8 +16,12 @@ import {
   formatAgenda,
   formatBriefing,
   formatDraftConfirmation,
+  formatDriveFiles,
   formatEventWhen,
   formatImportantAlert,
+  formatMailboxList,
+  formatMailboxOverview,
+  formatWritingStyle,
   helpText,
   parseCommand,
   senderLabel,
@@ -26,8 +30,11 @@ import {
 import {
   createDraftReply,
   createNewDraft,
+  getMailboxStats,
   getRecentEmailsForLookup,
   getUnreadInbox,
+  listMailboxMessages,
+  searchEmailsForReply,
   threadHasDraft,
 } from "@/lib/gmail";
 import {
@@ -44,13 +51,22 @@ import type {
   EmailAnalysis,
   EmailMessage,
   InboxAnalysis,
+  MailboxFolder,
   WorkspaceSnapshot,
+  WritingStyleProfile,
 } from "@/lib/types";
+import {
+  getCachedWritingStyle,
+  getWritingStyle,
+  learnWritingStyle,
+} from "@/lib/voice";
 import {
   eventKey,
   getWorkspaceSnapshot,
   isWorkspaceConfigured,
+  listDriveFiles,
   listUpcomingEvents,
+  searchDriveFiles,
 } from "@/lib/workspace";
 
 const SEEN_KEY = "assistant:seen_important";
@@ -179,14 +195,27 @@ async function autoDraftReplies(
   return drafts;
 }
 
+async function getStyleSafe(
+  refreshIfMissing: boolean,
+): Promise<WritingStyleProfile | null> {
+  try {
+    return await getWritingStyle({ refreshIfMissing });
+  } catch (error) {
+    console.error("Failed to load writing style:", error);
+    return null;
+  }
+}
+
 export async function runBriefing(): Promise<BriefingResult> {
-  const [emails, workspace] = await Promise.all([
+  const [emails, workspace, style] = await Promise.all([
     getUnreadInbox({ days: 2, maxResults: 15 }),
     getWorkspaceSnapshot({ calendarHours: 48, driveHours: 24 }),
+    getStyleSafe(false),
   ]);
   const analysis: InboxAnalysis = await analyzeEmails(
     emails,
     workspaceContextText(workspace),
+    style,
   );
   const drafts = await autoDraftReplies(emails, analysis.emails);
   const text = formatBriefing({
@@ -233,11 +262,12 @@ export async function runImportantScan(options?: {
   onlyNew?: boolean;
 }): Promise<ImportantScanResult> {
   const onlyNew = options?.onlyNew ?? true;
-  const [emails, events] = await Promise.all([
+  const [emails, events, style] = await Promise.all([
     getUnreadInbox({ days: 2, maxResults: 20 }),
     getUpcomingEventsSafe(24),
+    getStyleSafe(false),
   ]);
-  const analysis = await analyzeEmails(emails);
+  const analysis = await analyzeEmails(emails, undefined, style);
   const important = analysis.emails.filter((a) => a.important);
   const seen = new Set(onlyNew ? await loadSeenIds() : []);
   const selected = onlyNew ? important.filter((a) => !seen.has(a.id)) : important;
@@ -280,20 +310,21 @@ export async function runImportantScan(options?: {
 
 async function resolveEmailForReply(target: string): Promise<EmailMessage> {
   const recent = await getRecentEmailsForLookup(40);
-  if (!recent.length) {
-    throw new Error("I couldn't find any emails in your inbox from the last two weeks.");
-  }
   const normalized = target.trim().toLowerCase();
   if (/^(latest|last|most recent|newest)( email)?$/.test(normalized)) {
-    return recent[0];
+    if (recent.length) return recent[0];
+    throw new Error("I couldn't find any emails in your inbox from the last two weeks.");
   }
   const emailMatch = normalized.match(/[^\s<>"]+@[^\s<>"]+\.[^\s<>"]+/);
   if (emailMatch) {
     const address = emailMatch[0].replace(/[.,;:]+$/, "");
     const found = recent.find((e) => e.fromEmail === address);
     if (found) return found;
+    // Search the wider mailbox beyond the last 14 days / 40 messages.
+    const older = await searchEmailsForReply(`from:${address}`, 5);
+    if (older.length) return older[0];
     throw new Error(
-      `I couldn't find a recent email from ${address}. To start a new email instead, say: draft an email to ${address} about <topic>.`,
+      `I couldn't find an email from ${address}. To start a new email instead, say: draft an email to ${address} about <topic>.`,
     );
   }
   const found = recent.find(
@@ -303,27 +334,76 @@ async function resolveEmailForReply(target: string): Promise<EmailMessage> {
       e.subject.toLowerCase().includes(normalized),
   );
   if (found) return found;
+  const escaped = target.trim().replace(/"/g, "");
+  if (escaped) {
+    const older = await searchEmailsForReply(`"${escaped}"`, 5);
+    if (older.length) return older[0];
+  }
   const senders = [...new Set(recent.slice(0, 5).map((e) => senderLabel(e.from)))].join(", ");
   throw new Error(
-    `I couldn't find a recent email matching "${target}". Recent senders include: ${senders}. Try "draft a reply to latest".`,
+    `I couldn't find an email matching "${target}".${senders ? ` Recent senders include: ${senders}.` : ""} Try "draft a reply to latest".`,
   );
 }
 
+function styleNote(style: WritingStyleProfile | null, usedAi: boolean): string | undefined {
+  if (!style || !usedAi) return undefined;
+  return `Written in your learned voice (${style.sampleCount} sent email${style.sampleCount === 1 ? "" : "s"}).`;
+}
+
 async function runDraftReply(target: string, instruction?: string): Promise<string> {
-  const email = await resolveEmailForReply(target);
-  const { body } = await draftReplyForEmail(email, instruction);
+  const [email, style] = await Promise.all([
+    resolveEmailForReply(target),
+    getStyleSafe(true),
+  ]);
+  const { body, usedAi } = await draftReplyForEmail(email, instruction, style);
   const draft = await createDraftReply(email, body);
-  return formatDraftConfirmation(draft);
+  return formatDraftConfirmation(draft, styleNote(style, usedAi));
 }
 
 async function runDraftNew(to: string, instruction: string): Promise<string> {
-  const composed = await composeEmailDraft({ to, instructions: instruction });
+  const style = await getStyleSafe(true);
+  const composed = await composeEmailDraft({
+    to,
+    instructions: instruction,
+    styleProfile: style,
+  });
   const draft = await createNewDraft({
     to: composed.to,
     subject: composed.subject,
     body: composed.body,
   });
-  return formatDraftConfirmation(draft);
+  return formatDraftConfirmation(draft, styleNote(style, composed.usedAi));
+}
+
+async function runMailboxCommand(
+  folder: MailboxFolder,
+  query?: string,
+  limit?: number,
+): Promise<string> {
+  if (folder === "all" && !query) {
+    const perFolder = Math.min(Math.max(limit ?? 8, 5), 15);
+    const [stats, inbox, sent, drafts] = await Promise.all([
+      getMailboxStats().catch(() => null),
+      listMailboxMessages("in:inbox", perFolder),
+      listMailboxMessages("in:sent", perFolder),
+      listMailboxMessages("in:drafts", perFolder),
+    ]);
+    return formatMailboxOverview({ stats, inbox, sent, drafts });
+  }
+  const baseQuery =
+    folder === "inbox"
+      ? "in:inbox"
+      : folder === "sent"
+        ? "in:sent"
+        : folder === "drafts"
+          ? "in:drafts"
+          : "-in:spam -in:trash";
+  const fullQuery = query ? `${baseQuery} (${query})` : baseQuery;
+  const [items, stats] = await Promise.all([
+    listMailboxMessages(fullQuery, limit ?? 20),
+    query ? Promise.resolve(null) : getMailboxStats().catch(() => null),
+  ]);
+  return formatMailboxList({ folder, items, query, stats });
 }
 
 export async function handleAssistantMessage(
@@ -337,8 +417,11 @@ export async function handleAssistantMessage(
       case "help":
         return helpText();
       case "status": {
-        const refreshToken = await getStoredRefreshToken();
-        const last = await stateGet<{ at?: string }>(LAST_BRIEF_KEY);
+        const [refreshToken, last, style] = await Promise.all([
+          getStoredRefreshToken(),
+          stateGet<{ at?: string }>(LAST_BRIEF_KEY),
+          getCachedWritingStyle(),
+        ]);
         return statusText({
           gmail: isGmailConfigured() || Boolean(refreshToken),
           calendar: isCalendarConfigured(),
@@ -355,6 +438,9 @@ export async function handleAssistantMessage(
                 timeZone: "America/New_York",
               })} ET`
             : null,
+          writingStyle: style
+            ? { sampleCount: style.sampleCount, learnedAt: style.learnedAt }
+            : null,
           ownerSpaceKnown: await hasStoredOwnerSpace(),
         });
       }
@@ -365,6 +451,29 @@ export async function handleAssistantMessage(
       case "important": {
         const result = await runImportantScan({ onlyNew: false });
         return result.text || "No important unread emails right now ✅";
+      }
+      case "mailbox":
+        return await runMailboxCommand(
+          command.folder,
+          command.query,
+          command.limit,
+        );
+      case "drive": {
+        if (!isDriveConfigured()) {
+          return formatDriveFiles([], false, command.query);
+        }
+        const files = command.query
+          ? await searchDriveFiles(command.query, command.limit ?? 15)
+          : await listDriveFiles({ maxResults: command.limit ?? 15 });
+        return formatDriveFiles(files, true, command.query);
+      }
+      case "voiceLearn": {
+        const profile = await learnWritingStyle();
+        return formatWritingStyle(profile, true);
+      }
+      case "voiceShow": {
+        const profile = await getCachedWritingStyle();
+        return formatWritingStyle(profile, false);
       }
       case "agenda": {
         const events = await getUpcomingEventsSafe(48);

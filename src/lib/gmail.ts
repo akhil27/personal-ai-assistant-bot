@@ -1,7 +1,12 @@
 import type { gmail_v1 } from "googleapis";
 import { appsScriptBridgeConfig, isAppsScriptBridgeConfigured } from "@/lib/config";
 import { getGmailClient } from "@/lib/google";
-import type { DraftResult, EmailMessage } from "@/lib/types";
+import type {
+  DraftResult,
+  EmailMessage,
+  MailboxStats,
+  MailSummary,
+} from "@/lib/types";
 
 export const RECENT_INBOX_QUERY =
   "is:unread in:inbox -category:promotions -category:social -category:forums";
@@ -26,7 +31,7 @@ export async function appsScriptRequest<T>(
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ secret: bridge.secret, action, ...payload }),
     redirect: "manual",
-    signal: AbortSignal.timeout(45_000),
+    signal: AbortSignal.timeout(60_000),
   });
   let finalRes = res;
   if (res.status >= 300 && res.status < 400) {
@@ -36,7 +41,7 @@ export async function appsScriptRequest<T>(
     }
     finalRes = await fetch(location, {
       method: "GET",
-      signal: AbortSignal.timeout(45_000),
+      signal: AbortSignal.timeout(60_000),
     });
   }
   if (!finalRes.ok) {
@@ -233,6 +238,160 @@ export function parseGmailMessage(message: gmail_v1.Schema$Message): EmailMessag
   };
 }
 
+export function gmailMessageLink(id: string): string {
+  return `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(id)}`;
+}
+
+/** Parses a Gmail message fetched with `format: "metadata"` into a list row. */
+export function parseGmailSummary(
+  message: gmail_v1.Schema$Message,
+): MailSummary {
+  const headers = headerMap(message.payload?.headers);
+  const from = decodeHeader(headers.from ?? "");
+  const internalDate = message.internalDate
+    ? new Date(Number(message.internalDate)).toUTCString()
+    : "";
+  const date = decodeHeader(headers.date ?? "") || internalDate;
+  const labels = message.labelIds ?? [];
+  const id = message.id ?? "";
+  return {
+    id,
+    threadId: message.threadId ?? "",
+    from: from || "Unknown sender",
+    fromEmail: parseEmailAddress(from),
+    to: decodeHeader(headers.to ?? ""),
+    subject: decodeHeader(headers.subject ?? "(no subject)"),
+    snippet: decodeHeader(message.snippet ?? ""),
+    date,
+    unread: Boolean(labels.includes("UNREAD")),
+    labels,
+    link: labels.includes("DRAFT") ? draftLink(id) : gmailMessageLink(id),
+  };
+}
+
+/**
+ * Lists lightweight message headers for any Gmail query (inbox, sent, drafts,
+ * or search), newest first. Works with the entire mailbox, not just unread.
+ */
+export async function listMailboxMessages(
+  query: string,
+  maxResults = 25,
+): Promise<MailSummary[]> {
+  if (isGmailProxyConfigured()) {
+    const data = await appsScriptRequest<{
+      messages?: gmail_v1.Schema$Message[];
+    }>("listMailbox", { q: query, maxResults });
+    return (data.messages ?? [])
+      .filter((m) => Boolean(m.id))
+      .map(parseGmailSummary);
+  }
+  const gmail = await getGmailClient();
+  const list = await gmail.users.messages.list({
+    userId: "me",
+    q: query,
+    maxResults,
+  });
+  const ids = (list.data.messages ?? [])
+    .map((m) => m.id)
+    .filter((id): id is string => Boolean(id));
+  const summaries: MailSummary[] = [];
+  for (let i = 0; i < ids.length; i += 5) {
+    const batch = await Promise.all(
+      ids.slice(i, i + 5).map(async (id) => {
+        try {
+          const res = await gmail.users.messages.get({
+            userId: "me",
+            id,
+            format: "metadata",
+            metadataHeaders: ["From", "To", "Subject", "Date"],
+          });
+          return res.data.id ? parseGmailSummary(res.data) : null;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    for (const summary of batch) if (summary) summaries.push(summary);
+  }
+  return summaries;
+}
+
+export async function getMailboxStats(): Promise<MailboxStats> {
+  if (isGmailProxyConfigured()) {
+    const stats = await appsScriptRequest<Partial<MailboxStats>>("mailboxStats", {});
+    return {
+      inbox: {
+        total: stats.inbox?.total ?? 0,
+        unread: stats.inbox?.unread ?? 0,
+      },
+      sent: { total: stats.sent?.total ?? 0 },
+      drafts: { total: stats.drafts?.total ?? 0 },
+    };
+  }
+  const gmail = await getGmailClient();
+  const [inbox, sent, drafts] = await Promise.all([
+    gmail.users.labels.get({ userId: "me", id: "INBOX" }),
+    gmail.users.labels.get({ userId: "me", id: "SENT" }),
+    gmail.users.labels.get({ userId: "me", id: "DRAFT" }),
+  ]);
+  return {
+    inbox: {
+      total: inbox.data.messagesTotal ?? 0,
+      unread: inbox.data.messagesUnread ?? 0,
+    },
+    sent: { total: sent.data.messagesTotal ?? 0 },
+    drafts: { total: drafts.data.messagesTotal ?? 0 },
+  };
+}
+
+/** Fetches full messages in bulk (used for style learning from sent mail). */
+export async function getMessagesFull(
+  ids: string[],
+): Promise<EmailMessage[]> {
+  if (!ids.length) return [];
+  if (isGmailProxyConfigured()) {
+    const emails: EmailMessage[] = [];
+    for (let i = 0; i < ids.length; i += 20) {
+      const data = await appsScriptRequest<{
+        messages?: gmail_v1.Schema$Message[];
+      }>("getMessages", { ids: ids.slice(i, i + 20), format: "full" });
+      for (const message of data.messages ?? []) {
+        if (message.id) emails.push(parseGmailMessage(message));
+      }
+    }
+    return emails;
+  }
+  const gmail = await getGmailClient();
+  const emails: EmailMessage[] = [];
+  for (let i = 0; i < ids.length; i += 5) {
+    const batch = await Promise.all(
+      ids.slice(i, i + 5).map(async (id) => {
+        try {
+          const res = await gmail.users.messages.get({
+            userId: "me",
+            id,
+            format: "full",
+          });
+          return res.data.id ? parseGmailMessage(res.data) : null;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    for (const email of batch) if (email) emails.push(email);
+  }
+  return emails;
+}
+
+/** Recent human-written sent emails, used to learn the owner's writing voice. */
+export async function getSentEmailsForStyle(
+  maxResults = 25,
+): Promise<EmailMessage[]> {
+  const summaries = await listMailboxMessages("in:sent -in:chats", maxResults);
+  const emails = await getMessagesFull(summaries.map((m) => m.id));
+  return emails.filter((email) => email.bodyText.trim().length >= 20);
+}
+
 export async function listEmails(
   query: string,
   maxResults = 15,
@@ -264,6 +423,13 @@ export async function getUnreadInbox(options?: {
   maxResults?: number;
 }): Promise<EmailMessage[]> {
   return listEmails(unreadInboxQuery(options?.days ?? 2), options?.maxResults ?? 15);
+}
+
+export async function searchEmailsForReply(
+  query: string,
+  maxResults = 5,
+): Promise<EmailMessage[]> {
+  return listEmails(`(${query}) -in:spam -in:trash`, maxResults);
 }
 
 export async function getRecentEmailsForLookup(maxResults = 40): Promise<EmailMessage[]> {

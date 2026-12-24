@@ -13,9 +13,11 @@ Built with **Next.js App Router**, the **Vercel Chat SDK** (`chat` + `@chat-adap
 - **Daily briefing** (`brief me`): unread inbox summary with AI-ranked priorities, ready-to-review Gmail draft links, next 48 hours of calendar events, and Drive files changed in the last 24 hours.
 - **Important alerts** (`important` + cron): flags important unread emails (direct asks, deadlines, security/finance, **interview invites / recruiter outreach / assessments / offers**) and upcoming calendar events, and proactively notifies your Chat DM.
 - **Auto-drafts**: saves replies for up to 5 important actionable emails per briefing. Everything is a draft; the Gmail send endpoint is never called.
-- **Manual drafting**: `draft a reply to <sender|email|latest> [about ...]` and `draft an email to <address> about <topic>`.
-- **Calendar & Drive monitoring**: Calendar events (next 48h; next 24h for alerts) and Drive files modified recently (apps-script bridge project itself excluded).
-- **Commands**: `brief me`, `important`, `calendar`, `draft ...`, `status`, `help`, plus a freeform chat fallback.
+- **Full mailbox access** (`read all my emails`, `inbox`, `sent`, `drafts`, `search <query>`): browses and searches the entire inbox, sent mail, and drafts (with live folder counts and direct Gmail links) — not just unread emails.
+- **Writing-voice learning** (`learn my voice`, `my writing style`): studies your sent emails (stripping quoted replies) and builds a cached profile of your tone, sentence rhythm, greetings, sign-offs, vocabulary, and habits. Every draft created uses your voice automatically.
+- **Manual drafting**: `draft a reply to <sender|email|latest> [about ...]` (including older emails outside the last 14 days) and `draft an email to <address> about <topic>`.
+- **Calendar & Drive monitoring**: Calendar events (next 48h; next 24h for alerts) and Drive listing/search (`drive`, `search drive <query>`), excluding the apps-script bridge project itself.
+- **Commands**: `read all my emails`, `inbox`, `sent`, `drafts`, `search <query>`, `drive`, `learn my voice`, `my writing style`, `brief me`, `important`, `calendar`, `draft ...`, `status`, `help`, plus a freeform chat fallback.
 - **Resilient AI**: newest free-tier Gemini model first (`gemini-3.8-flash`), then free fallbacks (`gemini-3.7-flash`, `gemini-3.5-flash-lite`), then deterministic heuristics if the API is unavailable or rate-limited.
 - **Owner-only**: verifies the Google Chat webhook (OIDC / service-account JWT) and restricts commands to `OWNER_EMAIL` (or the first bound Chat user when email is absent).
 
@@ -64,7 +66,7 @@ The bridge project is named **Personal Email Assistant Bridge** and lives in you
 4. **Deploy → New deployment → Web app**: Execute as **Me**, Who has access **Anyone**. Authorize the requested Gmail/Calendar/Drive read permissions.
 5. Copy the `/exec` URL and secret into `GMAIL_APPS_SCRIPT_URL` and `GMAIL_APPS_SCRIPT_SECRET`.
 
-Supported bridge actions: `listMessages`, `getMessage`, `getThread`, `createDraft`, `listCalendarEvents`, `listDriveFiles`. The apps-script POST responds with a `302` to a one-time echo URL; the TypeScript client follows it manually with a `GET`.
+Supported bridge actions: `listMessages`, `listMailbox`, `getMessages`, `mailboxStats`, `getMessage`, `getThread`, `createDraft`, `listCalendarEvents`, `listDriveFiles`. The apps-script POST responds with a `302` to a one-time echo URL; the TypeScript client follows it manually with a `GET`.
 
 ---
 
@@ -110,12 +112,18 @@ Do **not** add a billing account to the GCP project or upgrade Vercel/Upstash to
 
 | Command | What it does |
 | --- | --- |
+| `read all my emails` | Mailbox overview: live totals + recent items from inbox, sent, and drafts |
+| `inbox [N]` / `sent [N]` / `drafts [N]` | Lists messages in that folder with direct Gmail links |
+| `search <query>` / `search sent <query>` | Searches your whole mailbox (or a specific folder) |
+| `drive` / `search drive <query>` | Lists recent Drive files or searches by name/content |
+| `learn my voice` | Studies your sent emails and updates your cached writing style profile |
+| `my writing style` | Displays your learned writing voice profile |
 | `brief me` | Daily briefing: important emails, calendar (48h), Drive changes (24h), low-priority summary, draft links |
 | `important` | Important unread emails + upcoming events (24h) now |
 | `calendar` / `agenda` / `what's on my calendar?` | Next 48 hours of calendar events |
-| `draft a reply to <name\|email\|latest> [about ...]` | Creates a Gmail draft reply (never sends) |
-| `draft an email to <address> about <topic>` | Creates a new Gmail draft (never sends) |
-| `status` | Shows Gmail, Calendar, Drive, Chat, Gemini, Redis, auto-draft, notification space, last briefing |
+| `draft a reply to <name\|email\|latest> [about ...]` | Creates a Gmail draft reply in your voice (never sends) |
+| `draft an email to <address> about <topic>` | Creates a new Gmail draft in your voice (never sends) |
+| `status` | Shows Gmail, Calendar, Drive, Chat, Gemini, Redis, writing voice, auto-draft, notification space, last briefing |
 | `help` | Command list |
 
 ---
@@ -180,6 +188,7 @@ src/
     gmail.ts        Gmail API + Apps Script bridge transport
     google.ts       OAuth/Chat clients, owner space, proactive Chat messages
     state.ts        Upstash Redis / memory state adapter
+    voice.ts        learns & caches writing voice profile from sent mail
     workspace.ts    Calendar + Drive via Apps Script bridge
     types.ts
     core.test.ts

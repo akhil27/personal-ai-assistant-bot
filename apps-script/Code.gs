@@ -22,6 +22,52 @@ function doPost(e) {
         });
         return json(res);
       }
+      case 'listMailbox': {
+        const max = Math.min(body.maxResults || 25, 100);
+        const list = Gmail.Users.Messages.list('me', {
+          q: body.q || '',
+          maxResults: max,
+        });
+        const messages = (list.messages || []).map(function (m) {
+          try {
+            return Gmail.Users.Messages.get('me', m.id, {
+              format: 'metadata',
+              metadataHeaders: ['From', 'To', 'Subject', 'Date'],
+            });
+          } catch (err) {
+            return { id: m.id, threadId: m.threadId, payload: { headers: [] } };
+          }
+        });
+        return json({
+          messages: messages,
+          resultSizeEstimate: list.resultSizeEstimate,
+          nextPageToken: list.nextPageToken,
+        });
+      }
+      case 'getMessages': {
+        const ids = (body.ids || []).slice(0, 40);
+        const messages = [];
+        ids.forEach(function (id) {
+          try {
+            messages.push(Gmail.Users.Messages.get('me', id, { format: body.format || 'full' }));
+          } catch (err) {
+            // skip individual failures
+          }
+        });
+        return json({ messages: messages });
+      }
+      case 'mailboxStats': {
+        const stats = {};
+        [['inbox', 'INBOX'], ['sent', 'SENT'], ['drafts', 'DRAFT']].forEach(function (pair) {
+          const label = Gmail.Users.Labels.get('me', pair[1]);
+          stats[pair[0]] = {
+            total: label.messagesTotal || 0,
+            unread: label.messagesUnread || 0,
+            threads: label.threadsTotal || 0,
+          };
+        });
+        return json(stats);
+      }
       case 'getMessage': {
         const res = Gmail.Users.Messages.get('me', body.id, { format: body.format || 'full' });
         return json(res);

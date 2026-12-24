@@ -115,21 +115,15 @@ function normalizeDriveFile(raw: RawDriveFile): DriveFile | null {
   };
 }
 
-export async function listRecentDriveFiles(options?: {
-  hours?: number;
-  maxResults?: number;
-}): Promise<DriveFile[]> {
+async function fetchDriveFiles(
+  query: string,
+  maxResults: number,
+): Promise<DriveFile[]> {
   if (!isAppsScriptBridgeConfigured()) return [];
-  const modifiedAfter = new Date(
-    Date.now() - (options?.hours ?? 24) * 60 * 60 * 1000,
-  ).toISOString();
   const data = await appsScriptRequest<{
     files?: RawDriveFile[];
     items?: RawDriveFile[];
-  }>("listDriveFiles", {
-    q: `trashed = false and modifiedTime > '${modifiedAfter}'`,
-    maxResults: options?.maxResults ?? 10,
-  });
+  }>("listDriveFiles", { q: query, maxResults });
   const files = data.files ?? data.items ?? [];
   return files
     // Skip the Apps Script project behind this bridge; editing the bridge
@@ -138,6 +132,40 @@ export async function listRecentDriveFiles(options?: {
     .map(normalizeDriveFile)
     .filter((file): file is DriveFile => Boolean(file))
     .sort((a, b) => b.modifiedTime.localeCompare(a.modifiedTime));
+}
+
+export async function listRecentDriveFiles(options?: {
+  hours?: number;
+  maxResults?: number;
+}): Promise<DriveFile[]> {
+  if (!isAppsScriptBridgeConfigured()) return [];
+  const modifiedAfter = new Date(
+    Date.now() - (options?.hours ?? 24) * 60 * 60 * 1000,
+  ).toISOString();
+  return fetchDriveFiles(
+    `trashed = false and modifiedTime > '${modifiedAfter}'`,
+    options?.maxResults ?? 10,
+  );
+}
+
+/** Lists recently modified Drive files with no time window. */
+export async function listDriveFiles(options?: {
+  maxResults?: number;
+}): Promise<DriveFile[]> {
+  return fetchDriveFiles("trashed = false", options?.maxResults ?? 15);
+}
+
+/** Searches Drive by file name or full text. */
+export async function searchDriveFiles(
+  query: string,
+  maxResults = 15,
+): Promise<DriveFile[]> {
+  const safe = query.replace(/\\/g, "\\\\").replace(/'/g, "\\'").trim();
+  if (!safe) return listDriveFiles({ maxResults });
+  return fetchDriveFiles(
+    `trashed = false and (name contains '${safe}' or fullText contains '${safe}')`,
+    maxResults,
+  );
 }
 
 export async function getWorkspaceSnapshot(options?: {

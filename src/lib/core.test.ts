@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { fallbackInboxAnalysis, heuristicAnalysis } from "@/lib/ai";
-import { parseCommand } from "@/lib/format";
-import { formatBriefing, formatImportantAlert } from "@/lib/format";
-import { parseEmailAddress, parseGmailMessage } from "@/lib/gmail";
+import { fallbackInboxAnalysis, heuristicAnalysis, stylePromptText } from "@/lib/ai";
+import {
+  formatBriefing,
+  formatDriveFiles,
+  formatImportantAlert,
+  formatMailboxList,
+  formatMailboxOverview,
+  formatWritingStyle,
+  parseCommand,
+} from "@/lib/format";
+import { parseEmailAddress, parseGmailMessage, parseGmailSummary } from "@/lib/gmail";
 import { chunkMessage } from "@/lib/google";
-import type { EmailMessage } from "@/lib/types";
+import type { EmailMessage, WritingStyleProfile } from "@/lib/types";
+import { cleanSentBody } from "@/lib/voice";
 
 function email(overrides: Partial<EmailMessage> = {}): EmailMessage {
   return {
@@ -76,6 +84,61 @@ describe("parseCommand", () => {
     expect(parseCommand("what's on my calendar?")).toEqual({ type: "agenda" });
     expect(parseCommand("calendar")).toEqual({ type: "agenda" });
     expect(parseCommand("agenda")).toEqual({ type: "agenda" });
+  });
+
+  it("routes full mailbox, folder, search, drive, and voice commands", () => {
+    expect(parseCommand("can you read all my emails?")).toEqual({
+      type: "mailbox",
+      folder: "all",
+      limit: 10,
+    });
+    expect(parseCommand("read inbox, sent and drafts")).toEqual({
+      type: "mailbox",
+      folder: "all",
+      limit: 10,
+    });
+    expect(parseCommand("show my inbox 30")).toEqual({
+      type: "mailbox",
+      folder: "inbox",
+      limit: 30,
+    });
+    expect(parseCommand("sent emails")).toEqual({
+      type: "mailbox",
+      folder: "sent",
+      limit: 20,
+    });
+    expect(parseCommand("check my drafts")).toEqual({
+      type: "mailbox",
+      folder: "drafts",
+      limit: 20,
+    });
+    expect(parseCommand("search sent for offer")).toEqual({
+      type: "mailbox",
+      folder: "sent",
+      query: "offer",
+    });
+    expect(parseCommand("find emails from Jane")).toEqual({
+      type: "mailbox",
+      folder: "all",
+      query: "from Jane",
+    });
+    expect(parseCommand("drive")).toEqual({ type: "drive", limit: 15 });
+    expect(parseCommand("search drive for resume")).toEqual({
+      type: "drive",
+      query: "resume",
+    });
+    expect(
+      parseCommand("go through my sent emails and understand my writing pattern"),
+    ).toEqual({ type: "voiceLearn" });
+    expect(parseCommand("learn my voice")).toEqual({ type: "voiceLearn" });
+    expect(parseCommand("what's my writing style?")).toEqual({ type: "voiceShow" });
+    expect(
+      parseCommand("please draft a reply to Jane in my voice saying thanks"),
+    ).toEqual({
+      type: "draftReply",
+      target: "Jane",
+      instruction: "thanks",
+    });
   });
 
   it("falls back to chat", () => {
@@ -262,5 +325,98 @@ describe("chunkMessage", () => {
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.join("\n")).toContain("Line 0");
     for (const chunk of chunks) expect(chunk.length).toBeLessThanOrEqual(500);
+  });
+});
+
+describe("mailbox, drive, and voice helpers", () => {
+  it("builds draft compose links for draft summaries", () => {
+    const summary = parseGmailSummary({
+      id: "d123",
+      threadId: "t123",
+      labelIds: ["DRAFT"],
+      snippet: "Draft preview",
+      payload: {
+        headers: [
+          { name: "To", value: "bob@example.com" },
+          { name: "Subject", value: "Follow-up" },
+        ],
+      },
+    });
+    expect(summary.link).toBe("https://mail.google.com/mail/u/0/#drafts?compose=d123");
+    expect(summary.to).toBe("bob@example.com");
+  });
+
+  it("strips quoted reply chains when learning writing voice", () => {
+    const cleaned = cleanSentBody(
+      "Sounds good, let's meet Tuesday.\n\nThanks,\nAkhil\n\nOn Mon, Dec 22, 2026 Jane wrote:\n> Are you free?",
+    );
+    expect(cleaned).toContain("Sounds good");
+    expect(cleaned).not.toContain("Are you free?");
+    expect(cleaned).not.toContain("Jane wrote:");
+  });
+
+  it("formats mailbox overview, list, drive, and writing style", () => {
+    const item = {
+      id: "m1",
+      threadId: "t1",
+      from: "Jane <jane@example.com>",
+      fromEmail: "jane@example.com",
+      to: "akhilindraganti27@gmail.com",
+      subject: "Hello",
+      snippet: "Quick check-in",
+      date: "Mon, 22 Dec 2026 10:00:00 -0500",
+      unread: true,
+      labels: ["INBOX", "UNREAD"],
+      link: "https://mail.google.com/mail/u/0/#all/m1",
+    };
+    const overview = formatMailboxOverview({
+      stats: { inbox: { total: 100, unread: 12 }, sent: { total: 40 }, drafts: { total: 3 } },
+      inbox: [item],
+      sent: [item],
+      drafts: [],
+    });
+    expect(overview).toContain("Inbox: 100 total (12 unread)");
+    expect(overview).toContain("Sent: 40");
+    expect(overview).toContain("Drafts: 3");
+
+    const list = formatMailboxList({ folder: "sent", items: [item], query: "offer" });
+    expect(list).toContain('search: "offer"');
+    expect(list).toContain("To: akhilindraganti27@gmail.com");
+
+    const drive = formatDriveFiles(
+      [
+        {
+          id: "f1",
+          name: "Resume.pdf",
+          mimeType: "application/pdf",
+          modifiedTime: "2026-12-23T18:00:00.000Z",
+          link: "https://drive.google.com/file/d/f1/view",
+          shared: false,
+        },
+      ],
+      true,
+      "resume",
+    );
+    expect(drive).toContain('Drive search: "resume"');
+    expect(drive).toContain("Resume.pdf");
+
+    const profile: WritingStyleProfile = {
+      summary: "Direct and friendly.",
+      tone: "warm and concise",
+      sentenceLength: "short",
+      greetings: ["Hi <name>,"],
+      signOffs: ["Thanks,\nAkhil"],
+      formatting: ["short paragraphs"],
+      vocabulary: ["sounds good"],
+      quirks: ["uses brief acknowledgements"],
+      samplePhrases: ["Sounds good — I'll send it over."],
+      avoid: ["corporate jargon"],
+      sampleCount: 15,
+      learnedAt: "2026-12-23T20:00:00.000Z",
+      usedAi: true,
+    };
+    expect(stylePromptText(profile)).toContain("warm and concise");
+    expect(formatWritingStyle(profile, true)).toContain("Learned your writing voice!");
+    expect(formatWritingStyle(null)).toContain("learn my voice");
   });
 });

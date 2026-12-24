@@ -1,9 +1,14 @@
 import { config } from "@/lib/config";
-import type { EmailAnalysis, EmailMessage, InboxAnalysis } from "@/lib/types";
+import type {
+  EmailAnalysis,
+  EmailMessage,
+  InboxAnalysis,
+  WritingStyleProfile,
+} from "@/lib/types";
 
 const GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models";
 
-interface GeminiOptions {
+export interface GeminiOptions {
   system: string;
   prompt: string;
   json?: boolean;
@@ -72,7 +77,7 @@ async function geminiRequest(
   }
 }
 
-async function geminiGenerate(options: GeminiOptions): Promise<string | null> {
+export async function geminiGenerate(options: GeminiOptions): Promise<string | null> {
   const key = getGeminiKey();
   if (!key) return null;
   for (const model of candidateModels()) {
@@ -82,7 +87,7 @@ async function geminiGenerate(options: GeminiOptions): Promise<string | null> {
   return null;
 }
 
-function extractJson(text: string): unknown | null {
+export function extractJson(text: string): unknown | null {
   const cleaned = text
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/```\s*$/i, "")
@@ -238,14 +243,52 @@ function clampPriority(value: unknown): number {
   return Math.max(1, Math.min(5, Math.round(n)));
 }
 
+/** Renders a learned writing-style profile for injection into AI prompts. */
+export function stylePromptText(profile: WritingStyleProfile): string {
+  const lines: string[] = [];
+  if (profile.summary) lines.push(`Style summary: ${profile.summary}`);
+  if (profile.tone) lines.push(`Tone: ${profile.tone}`);
+  if (profile.sentenceLength) lines.push(`Sentence length: ${profile.sentenceLength}`);
+  if (profile.greetings.length) {
+    lines.push(`Typical greetings: ${profile.greetings.join(" | ")}`);
+  }
+  if (profile.signOffs.length) {
+    lines.push(`Typical sign-offs: ${profile.signOffs.join(" | ")}`);
+  }
+  if (profile.formatting.length) {
+    lines.push(`Formatting habits: ${profile.formatting.join("; ")}`);
+  }
+  if (profile.vocabulary.length) {
+    lines.push(`Words/phrases they commonly use: ${profile.vocabulary.join(", ")}`);
+  }
+  if (profile.quirks.length) {
+    lines.push(`Quirks to mirror: ${profile.quirks.join("; ")}`);
+  }
+  if (profile.samplePhrases.length) {
+    lines.push(
+      `Example phrasing from their sent emails:\n${profile.samplePhrases
+        .map((phrase) => `- "${phrase}"`)
+        .join("\n")}`,
+    );
+  }
+  if (profile.avoid.length) {
+    lines.push(`Avoid: ${profile.avoid.join("; ")}`);
+  }
+  return lines.join("\n");
+}
+
 export async function analyzeEmails(
   emails: EmailMessage[],
   workspaceContext?: string,
+  styleProfile?: WritingStyleProfile | null,
 ): Promise<InboxAnalysis> {
   if (!emails.length) return fallbackInboxAnalysis(emails);
   const fallback = fallbackInboxAnalysis(emails);
   const key = getGeminiKey();
   if (!key) return fallback;
+  const styleBlock = styleProfile
+    ? stylePromptText(styleProfile)
+    : "";
 
   const emailBlocks = emails
     .map(
@@ -264,7 +307,11 @@ body: ${(e.bodyText || e.snippet).slice(0, 1100)}`,
   const system = `You are ${config.ownerName}'s executive email assistant. You analyze unread inbox emails, spot what truly matters, and draft helpful replies in ${config.ownerName}'s voice. Be practical and concise. Never invent facts that are not in the email.`;
 
   const prompt = `Analyze these ${emails.length} unread inbox emails for ${config.ownerName} (${config.ownerEmail}).
-${workspaceContext ? `\nAdditional Google Workspace context (calendar events and recent Drive files) — mention anything time-sensitive from it in the overview if relevant, but only analyze the emails in the emails list:\n${workspaceContext}\n` : ""}
+${workspaceContext ? `\nAdditional Google Workspace context (calendar events and recent Drive files) — mention anything time-sensitive from it in the overview if relevant, but only analyze the emails in the emails list:\n${workspaceContext}\n` : ""}${
+    styleBlock
+      ? `\n${config.ownerName}'s writing style, learned from their sent emails — write every suggestedReply in this voice:\n${styleBlock}\n`
+      : ""
+  }
 Return ONLY JSON matching this exact shape:
 {
   "overview": "1-2 sentence plain-text summary of the inbox and what needs attention",
@@ -276,7 +323,11 @@ Return ONLY JSON matching this exact shape:
       "category": "work|finance|security|personal|scheduling|notification|newsletter|other",
       "summary": "1-2 sentence plain-text summary of what the sender wants",
       "needsReply": true,
-      "suggestedReply": "A complete ready-to-save reply email body in ${config.ownerName}'s voice, signed 'Best,\\n${config.ownerName}'. Empty string if needsReply is false.",
+      "suggestedReply": "A complete ready-to-save reply email body in ${config.ownerName}'s voice, ${
+        styleBlock
+          ? "using their typical greeting and sign-off."
+          : `signed 'Best,\\n${config.ownerName}'.`
+      } Empty string if needsReply is false.",
       "reason": "short reason why this is or isn't important"
     }
   ]
@@ -286,7 +337,7 @@ Rules:
 - priority is 1-5 (5 = urgent/time-sensitive, 4 = important, 1-3 = low priority).
 - important = true only for emails that deserve ${config.ownerName}'s attention soon (direct asks, deadlines, money, security, interview invites and recruiting opportunities, personal notes). Interview invitations, recruiter outreach, assessments and job offers are high priority. Newsletters, automated digests, and routine notifications are not important.
 - needsReply = true only when a human reply from ${config.ownerName} makes sense. Do not draft replies to newsletters, automated alerts, or no-reply addresses.
-- suggestedReply must not include a subject line, placeholders like [Name], or markdown. Keep it 2-5 sentences, polite, specific to the email.
+- suggestedReply must sound like ${config.ownerName} actually writes: follow the learned writing style above when provided (greeting, tone, rhythm, sign-off, word choice). It must not include a subject line, placeholders like [Name], or markdown. Keep it 2-5 sentences, polite, specific to the email.
 - Include one entry for every email id.
 - Escape newlines as \\n inside JSON strings.
 
@@ -356,9 +407,15 @@ export function cleanDraftText(text: string): string {
 export async function draftReplyForEmail(
   email: EmailMessage,
   instruction?: string,
+  styleProfile?: WritingStyleProfile | null,
 ): Promise<{ body: string; usedAi: boolean }> {
-  const system = `You write email replies on behalf of ${config.ownerName} (${config.ownerEmail}). Sound natural, warm, and concise. Output only the reply body text (no subject, no markdown, no placeholders). Sign off with "Best,\\n${config.ownerName}" unless a different sign-off is clearly requested.`;
-  const prompt = `Draft a reply to this email.
+  const styleBlock = styleProfile ? stylePromptText(styleProfile) : "";
+  const system = `You write email replies on behalf of ${config.ownerName} (${config.ownerEmail}) so they sound exactly like ${config.ownerName} wrote them. ${
+    styleBlock
+      ? `Mirror this writing style learned from ${config.ownerName}'s own sent emails:\n${styleBlock}\n`
+      : "Sound natural, warm, and concise."
+  } Output only the reply body text (no subject, no markdown, no placeholders). Use the learned greeting and sign-off patterns when available; otherwise sign off with "Best,\\n${config.ownerName}" unless a different sign-off is clearly requested.`;
+  const prompt = `Draft a reply to this email in ${config.ownerName}'s voice.
 
 From: ${email.from}
 Subject: ${email.subject}
@@ -378,9 +435,17 @@ ${instruction ? `Extra instructions from ${config.ownerName}: ${instruction}` : 
 export async function composeEmailDraft(options: {
   to: string;
   instructions: string;
+  styleProfile?: WritingStyleProfile | null;
 }): Promise<{ to: string; subject: string; body: string; usedAi: boolean }> {
-  const system = `You write complete email drafts for ${config.ownerName} (${config.ownerEmail}). Output ONLY JSON with {"subject": "...", "body": "..."} where body is plain text, concise and ready to send, signed "Best,\\n${config.ownerName}". No placeholders.`;
-  const prompt = `Write an email draft.
+  const styleBlock = options.styleProfile
+    ? stylePromptText(options.styleProfile)
+    : "";
+  const system = `You write complete email drafts for ${config.ownerName} (${config.ownerEmail}) in ${config.ownerName}'s own voice. ${
+    styleBlock
+      ? `Mirror this writing style learned from ${config.ownerName}'s sent emails:\n${styleBlock}\n`
+      : ""
+  } Output ONLY JSON with {"subject": "...", "body": "..."} where body is plain text, concise and ready to send, matching ${config.ownerName}'s greeting and sign-off habits. No placeholders.`;
+  const prompt = `Write an email draft in ${config.ownerName}'s voice.
 Recipient: ${options.to}
 What it should say: ${options.instructions}`;
   const response = await geminiGenerate({ system, prompt, json: true, temperature: 0.4 });
@@ -414,7 +479,13 @@ What it should say: ${options.instructions}`;
 }
 
 export async function assistantReply(question: string): Promise<string> {
-  const system = `You are ${config.ownerName}'s friendly personal assistant inside Google Chat. You help with Gmail, Google Calendar and Google Drive: daily briefings, important-email and upcoming-event alerts, and drafting replies saved as Gmail drafts. Keep answers short and plain text. If asked to do something, tell them the exact command: "brief me", "important", "calendar", "draft a reply to <sender>", "draft an email to <address> about <topic>", or "status".`;
+  const system = `You are ${config.ownerName}'s friendly personal assistant inside Google Chat. You help with Gmail, Google Calendar and Google Drive. You CAN:
+- read the ENTIRE mailbox: all inbox, sent, and drafts messages (not just unread), and search any Gmail query
+- create Gmail drafts whenever asked: reply drafts and brand-new emails (you NEVER send email; everything is saved as a draft)
+- write drafts in ${config.ownerName}'s own voice, learned by analyzing their sent emails
+- check Google Calendar (next 48 hours) and list or search Google Drive files
+- send daily briefings and important-email/calendar alerts
+Never say you cannot read all emails or cannot create drafts — you can. Keep answers short and plain text. If the user asks how to do something, give the exact command: "read all my emails", "inbox", "sent", "drafts", "search <query>", "learn my voice", "my writing style", "draft a reply to <sender|email|latest> [about ...]", "draft an email to <address> about <topic>", "calendar", "drive [search <query>]", "brief me", "important", "status", "help".`;
   const response = await geminiGenerate({
     system,
     prompt: `User message: ${question}`,
@@ -422,6 +493,6 @@ export async function assistantReply(question: string): Promise<string> {
   });
   return (
     response ??
-    `I can help with your inbox, calendar and Drive. Try:\n\n• *brief me* — daily email + calendar + Drive briefing\n• *important* — check important unread emails and upcoming events\n• *calendar* — see the next 48 hours\n• *draft a reply to <sender/email>* — save a reply in Gmail drafts\n• *draft an email to <address> about <topic>* — create a new draft\n• *status* — check what's connected`
+    `Yes — here's what I can do:\n\n• *read all my emails* — entire inbox, sent, and drafts\n• *inbox* / *sent* / *drafts* — list messages with links\n• *search <query>* — search your whole mailbox\n• *learn my voice* — study your sent emails and learn your writing style\n• *draft a reply to <sender/email/latest>* — reply draft in your voice (saved, never sent)\n• *draft an email to <address> about <topic>* — new draft in your voice\n• *calendar* — next 48 hours\n• *drive* / *search drive <query>* — list or search Drive files\n• *brief me* / *important* — daily briefing and alerts\n• *status* / *help* — setup and commands`
   );
 }

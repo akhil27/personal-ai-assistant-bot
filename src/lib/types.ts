@@ -14,6 +14,44 @@ export interface EmailMessage {
   references?: string;
 }
 
+export interface MailSummary {
+  id: string;
+  threadId: string;
+  from: string;
+  fromEmail: string;
+  to: string;
+  subject: string;
+  snippet: string;
+  date: string;
+  unread: boolean;
+  labels: string[];
+  link: string;
+}
+
+export interface MailboxStats {
+  inbox: { total: number; unread: number };
+  sent: { total: number };
+  drafts: { total: number };
+}
+
+export type MailboxFolder = "inbox" | "sent" | "drafts" | "all";
+
+export interface WritingStyleProfile {
+  summary: string;
+  tone: string;
+  sentenceLength: string;
+  greetings: string[];
+  signOffs: string[];
+  formatting: string[];
+  vocabulary: string[];
+  quirks: string[];
+  samplePhrases: string[];
+  avoid: string[];
+  sampleCount: number;
+  learnedAt: string;
+  usedAi: boolean;
+}
+
 export interface EmailAnalysis {
   id: string;
   important: boolean;
