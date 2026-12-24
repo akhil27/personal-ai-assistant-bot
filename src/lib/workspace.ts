@@ -66,28 +66,60 @@ function normalizeCalendarEvent(raw: RawCalendarEvent): CalendarEvent | null {
   };
 }
 
+/**
+ * Lists Google Calendar events across any past and/or future window.
+ * Supports explicit ISO bounds (`timeMin`/`timeMax`) or relative offsets
+ * (`daysBack` / `daysAhead` / `hoursAhead`).
+ */
+export async function listCalendarEvents(options?: {
+  timeMin?: string;
+  timeMax?: string;
+  daysBack?: number;
+  daysAhead?: number;
+  hoursAhead?: number;
+  maxResults?: number;
+  includeCancelled?: boolean;
+}): Promise<{ events: CalendarEvent[]; timeMin: string; timeMax: string }> {
+  const now = new Date();
+  const timeMin =
+    options?.timeMin ??
+    new Date(
+      now.getTime() - (options?.daysBack ?? 0) * 24 * 60 * 60 * 1000,
+    ).toISOString();
+  const aheadMs =
+    options?.hoursAhead !== undefined
+      ? options.hoursAhead * 60 * 60 * 1000
+      : (options?.daysAhead ?? 7) * 24 * 60 * 60 * 1000;
+  const timeMax =
+    options?.timeMax ?? new Date(now.getTime() + aheadMs).toISOString();
+  if (!isAppsScriptBridgeConfigured()) return { events: [], timeMin, timeMax };
+
+  const data = await appsScriptRequest<{ items?: RawCalendarEvent[] }>(
+    "listCalendarEvents",
+    {
+      timeMin,
+      timeMax,
+      maxResults: options?.maxResults ?? 25,
+    },
+  );
+  const events = (data.items ?? [])
+    .filter((event) => options?.includeCancelled || event.status !== "cancelled")
+    .map(normalizeCalendarEvent)
+    .filter((event): event is CalendarEvent => Boolean(event))
+    .sort((a, b) => a.start.localeCompare(b.start));
+  return { events, timeMin, timeMax };
+}
+
 export async function listUpcomingEvents(options?: {
   hours?: number;
   maxResults?: number;
 }): Promise<CalendarEvent[]> {
-  if (!isAppsScriptBridgeConfigured()) return [];
-  const now = new Date();
-  const timeMax = new Date(
-    now.getTime() + (options?.hours ?? 48) * 60 * 60 * 1000,
-  );
-  const data = await appsScriptRequest<{ items?: RawCalendarEvent[] }>(
-    "listCalendarEvents",
-    {
-      timeMin: now.toISOString(),
-      timeMax: timeMax.toISOString(),
-      maxResults: options?.maxResults ?? 15,
-    },
-  );
-  return (data.items ?? [])
-    .filter((event) => event.status !== "cancelled")
-    .map(normalizeCalendarEvent)
-    .filter((event): event is CalendarEvent => Boolean(event))
-    .sort((a, b) => a.start.localeCompare(b.start));
+  const { events } = await listCalendarEvents({
+    daysBack: 0,
+    hoursAhead: options?.hours ?? 48,
+    maxResults: options?.maxResults ?? 15,
+  });
+  return events;
 }
 
 function normalizeDriveFile(raw: RawDriveFile): DriveFile | null {

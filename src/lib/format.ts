@@ -1,4 +1,6 @@
 import { config } from "@/lib/config";
+import type { Lesson } from "@/lib/memory";
+import type { Reminder } from "@/lib/reminders";
 import type {
   BriefingResult,
   CalendarEvent,
@@ -23,6 +25,8 @@ export type AssistantCommand =
   | { type: "drive"; query?: string; limit?: number }
   | { type: "voiceLearn" }
   | { type: "voiceShow" }
+  | { type: "lessons" }
+  | { type: "reminders" }
   | { type: "draftReply"; target: string; instruction?: string }
   | { type: "draftNew"; to: string; instruction: string }
   | { type: "chat"; text: string };
@@ -188,6 +192,20 @@ export function parseCommand(rawText: string): AssistantCommand {
   }
 
   if (
+    /^\/?(?:lessons|my\s+lessons|what\s+have\s+you\s+learned|remembered\s+lessons|learned\s+rules|my\s+rules|mistakes)[?!.]*$/i.test(
+      lower,
+    )
+  ) {
+    return { type: "lessons" };
+  }
+  if (
+    /^\/?(?:reminders|my\s+reminders|show(?:\s+me)?(?:\s+my)?\s+reminders|list(?:\s+my)?\s+reminders|check(?:\s+my)?\s+reminders)[?!.]*$/i.test(
+      lower,
+    )
+  ) {
+    return { type: "reminders" };
+  }
+  if (
     /^\/?(calendar|agenda|schedule|events?|upcoming)(\s+(today|tomorrow|events?|meetings?|schedule))?[?!.]*$/i.test(
       lower,
     ) ||
@@ -285,12 +303,12 @@ function formatOverviewDate(date = new Date()): string {
     weekday: "short",
     month: "short",
     day: "numeric",
-    timeZone: "America/New_York",
+    timeZone: config.ownerTimezone,
   });
 }
 
 export function formatEventWhen(event: CalendarEvent): string {
-  const timeZone = "America/New_York";
+  const timeZone = config.ownerTimezone;
   if (event.allDay) {
     const date = new Date(`${event.start.slice(0, 10)}T12:00:00Z`);
     return `${date.toLocaleDateString("en-US", {
@@ -314,8 +332,15 @@ export function formatEventWhen(event: CalendarEvent): string {
     minute: "2-digit",
     timeZone,
   });
+  const tzAbbr =
+    new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      timeZoneName: "short",
+    })
+      .formatToParts(start)
+      .find((part) => part.type === "timeZoneName")?.value ?? "";
   const endTime = Number.isNaN(end.getTime()) ? "" : `–${timeFmt.format(end)}`;
-  return `${datePart} · ${timeFmt.format(start)}${endTime} ET`;
+  return `${datePart} · ${timeFmt.format(start)}${endTime}${tzAbbr ? ` ${tzAbbr}` : ""}`;
 }
 
 function calendarLines(events: CalendarEvent[], limit: number): string[] {
@@ -530,7 +555,7 @@ function formatShortDate(raw: string): string {
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
-    timeZone: "America/New_York",
+    timeZone: config.ownerTimezone,
   });
 }
 
@@ -735,6 +760,50 @@ export function formatWritingStyle(
   return lines.join("\n").trim();
 }
 
+export function formatLessons(lessons: Lesson[]): string {
+  if (!lessons.length) {
+    return "*🧠 Learned lessons*\n\nNo saved lessons yet. Whenever you correct me in chat, I'll remember it so I don't repeat the mistake.";
+  }
+  const lines = [`*🧠 Lessons I've learned (${lessons.length})*`, ""];
+  lessons.forEach((lesson, idx) => {
+    const tag = lesson.category ? ` _(${lesson.category})_` : "";
+    lines.push(`*${idx + 1}.*${tag} ${lesson.text}`);
+  });
+  lines.push("");
+  lines.push(
+    `_Correct me anytime (e.g. "remember to always ...") and I'll save it here._`,
+  );
+  return lines.join("\n");
+}
+
+export function formatReminders(reminders: Reminder[]): string {
+  if (!reminders.length) {
+    return "*⏰ Reminders*\n\nNo active reminders right now. Say *\"remind me on Jan 19 about ...\"* to set one.";
+  }
+  const lines = [`*⏰ Reminders (${reminders.length})*`, ""];
+  reminders.forEach((reminder, idx) => {
+    const when = reminder.dueTime
+      ? `${reminder.dueDate} at ${reminder.dueTime}`
+      : reminder.dueDate;
+    lines.push(`*${idx + 1}. ${when}* — ${reminder.text}`);
+  });
+  lines.push("");
+  lines.push(
+    `_I'll ping you in Google Chat on each reminder's date during your daily check._`,
+  );
+  return lines.join("\n");
+}
+
+export function formatDueRemindersSection(reminders: Reminder[]): string {
+  if (!reminders.length) return "";
+  const lines = [`*⏰ Reminders due (${reminders.length})*`];
+  reminders.forEach((reminder) => {
+    const time = reminder.dueTime ? ` (${reminder.dueTime})` : "";
+    lines.push(`• ${reminder.text}${time}`);
+  });
+  return lines.join("\n");
+}
+
 export function helpText(): string {
   return [
     `*Hi ${config.ownerName}! I'm your personal assistant for Gmail, Calendar & Drive.*`,
@@ -745,8 +814,10 @@ export function helpText(): string {
     "• *search <query>* — search your whole mailbox (or *search sent <query>*)",
     "• *brief me* — daily briefing: important emails, calendar, and Drive changes",
     "• *important* — important unread emails and upcoming events right now",
-    "• *calendar* — your next 48 hours",
+    "• *calendar* — your next 48 hours (ask naturally for past meetings too!)",
     "• *drive* / *search drive <query>* — list or search Google Drive files",
+    "• *reminders* — view reminders (or say *remind me on Jan 19 about ...*)",
+    "• *lessons* — view rules I've learned from corrections",
     "• *learn my voice* — study your sent emails and learn your writing style",
     "• *my writing style* — show your learned voice profile",
     "• *draft a reply to <sender or email>* — reply draft in your voice, saved in Gmail",

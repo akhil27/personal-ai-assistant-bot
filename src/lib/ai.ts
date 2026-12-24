@@ -534,13 +534,14 @@ export async function draftReplyForEmail(
   email: EmailMessage,
   instruction?: string,
   styleProfile?: WritingStyleProfile | null,
+  lessonsText?: string,
 ): Promise<{ body: string; usedAi: boolean }> {
   const styleBlock = styleProfile ? stylePromptText(styleProfile) : "";
   const system = `You write email replies on behalf of ${config.ownerName} (${config.ownerEmail}) so they sound exactly like ${config.ownerName} wrote them. ${
     styleBlock
       ? `Mirror this writing style learned from ${config.ownerName}'s own sent emails:\n${styleBlock}\n`
       : "Sound natural, warm, and concise."
-  } Output only the reply body text (no subject, no markdown, no placeholders). Use the learned greeting and sign-off patterns when available; otherwise sign off with "Best,\\n${config.ownerName}" unless a different sign-off is clearly requested.`;
+  }${lessonsText ? `\nRules learned from past corrections (follow strictly):\n${lessonsText}\n` : ""} Output only the reply body text (no subject, no markdown, no placeholders). Use the learned greeting and sign-off patterns when available; otherwise sign off with "Best,\\n${config.ownerName}" unless a different sign-off is clearly requested.`;
   const prompt = `Draft a reply to this email in ${config.ownerName}'s voice.
 
 From: ${email.from}
@@ -562,15 +563,16 @@ export async function composeEmailDraft(options: {
   to: string;
   instructions: string;
   styleProfile?: WritingStyleProfile | null;
+  lessonsText?: string;
 }): Promise<{ to: string; subject: string; body: string; usedAi: boolean }> {
   const styleBlock = options.styleProfile
     ? stylePromptText(options.styleProfile)
     : "";
   const system = `You write complete email drafts for ${config.ownerName} (${config.ownerEmail}) in ${config.ownerName}'s own voice. ${
     styleBlock
-      ? `Mirror this writing style learned from ${config.ownerName}'s sent emails:\n${styleBlock}\n`
+      ? `Mirror this writing style learned from ${config.ownerName}'s own sent emails:\n${styleBlock}\n`
       : ""
-  } Output ONLY JSON with {"subject": "...", "body": "..."} where body is plain text, concise and ready to send, matching ${config.ownerName}'s greeting and sign-off habits. No placeholders.`;
+  }${options.lessonsText ? `\nRules learned from past corrections (follow strictly):\n${options.lessonsText}\n` : ""}CRITICAL: NEVER invent or guess a recipient's first name from their email address (for example, do NOT turn "indakhilsarma@gmail.com" into "Indu"). If no recipient name is explicitly given, greet with "Hi," or "Hi there,". If the user specifies an exact subject (e.g. "subject hi test"), use that exact subject. Output ONLY JSON with {"subject": "...", "body": "..."} where body is plain text, concise and ready to send, matching ${config.ownerName}'s greeting and sign-off habits. No placeholders.`;
   const prompt = `Write an email draft in ${config.ownerName}'s voice.
 Recipient: ${options.to}
 What it should say: ${options.instructions}`;

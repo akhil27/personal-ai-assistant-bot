@@ -11,14 +11,34 @@ import {
 import {
   formatBriefing,
   formatDriveFiles,
+  formatEventWhen,
   formatImportantAlert,
+  formatLessons,
   formatMailboxList,
   formatMailboxOverview,
+  formatReminders,
   formatWritingStyle,
   parseCommand,
 } from "@/lib/format";
 import { parseEmailAddress, parseGmailMessage, parseGmailSummary } from "@/lib/gmail";
 import { chunkMessage } from "@/lib/google";
+import {
+  addLesson,
+  appendConversationHistory,
+  DEFAULT_LESSONS,
+  loadConversationHistory,
+  loadLessons,
+  removeLesson,
+} from "@/lib/memory";
+import {
+  addReminder,
+  deleteReminder,
+  getDueReminders,
+  listActiveReminders,
+  localDateKey,
+  markRemindersNotified,
+} from "@/lib/reminders";
+import { resetState } from "@/lib/state";
 import type { EmailMessage, WritingStyleProfile } from "@/lib/types";
 import { cleanSentBody } from "@/lib/voice";
 
@@ -469,5 +489,82 @@ describe("mailbox, drive, and voice helpers", () => {
       "gemini-3.5-flash-lite",
       "gemini-3.7-flash",
     ]);
+  });
+});
+
+describe("lessons memory, conversation history, reminders, and timezone", () => {
+  it("routes lessons and reminders commands", () => {
+    expect(parseCommand("lessons")).toEqual({ type: "lessons" });
+    expect(parseCommand("what have you learned?")).toEqual({ type: "lessons" });
+    expect(parseCommand("reminders")).toEqual({ type: "reminders" });
+    expect(parseCommand("show my reminders")).toEqual({ type: "reminders" });
+  });
+
+  it("formats event timestamps in configured Central Time (not hardcoded ET)", () => {
+    const formatted = formatEventWhen({
+      id: "ev1",
+      title: "Prescreen",
+      start: "2026-12-18T14:00:00-06:00",
+      end: "2026-12-18T14:30:00-06:00",
+      allDay: false,
+    });
+    expect(formatted).toContain("2:00");
+    expect(formatted).toContain("CST");
+  });
+
+  it("seeds, deduplicates, adds, and removes persistent lessons", async () => {
+    resetState();
+    const initial = await loadLessons();
+    expect(initial.length).toBe(DEFAULT_LESSONS.length);
+    expect(formatLessons(initial)).toContain("Lessons I've learned");
+
+    const { added } = await addLesson("Always check Drive before answering doc questions.", {
+      category: "drive",
+    });
+    expect(added).toBe(true);
+    const dup = await addLesson("Always check Drive before answering doc questions.");
+    expect(dup.added).toBe(false);
+
+    const removed = await removeLesson("Always check Drive");
+    expect(removed?.category).toBe("drive");
+    expect((await loadLessons()).length).toBe(DEFAULT_LESSONS.length);
+  });
+
+  it("keeps rolling multi-turn chat history per channel", async () => {
+    resetState();
+    await appendConversationHistory("space/abc", "any meetings?", "Checking past 30 days.");
+    await appendConversationHistory("space/abc", "you forgot this?", "Sorry — saved a lesson.");
+    const history = await loadConversationHistory("space/abc");
+    expect(history).toHaveLength(4);
+    expect(history[0].role).toBe("user");
+    expect(history[3].text).toContain("saved a lesson");
+  });
+
+  it("creates, lists, triggers due, notifies, and deletes reminders", async () => {
+    resetState();
+    const future = await addReminder({
+      text: "Intro interview with Aspen AI Product Team",
+      dueDate: "2027-01-19",
+      dueTime: "15:15",
+    });
+    const past = await addReminder({
+      text: "Follow up on prescreen",
+      dueDate: "2026-01-01",
+    });
+    expect((await listActiveReminders()).length).toBe(2);
+    expect(formatReminders([future])).toContain("Aspen AI Product Team");
+    expect(localDateKey(new Date("2026-12-24T02:00:00Z"), "America/Chicago")).toBe(
+      "2026-12-23",
+    );
+
+    const due = await getDueReminders(new Date("2026-12-24T02:00:00Z"));
+    expect(due.map((r) => r.id)).toEqual([past.id]);
+
+    await markRemindersNotified([past.id]);
+    expect((await listActiveReminders()).map((r) => r.id)).toEqual([future.id]);
+
+    const deleted = await deleteReminder("Aspen AI");
+    expect(deleted?.id).toBe(future.id);
+    expect(await listActiveReminders()).toHaveLength(0);
   });
 });

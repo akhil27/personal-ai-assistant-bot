@@ -2,6 +2,7 @@ export const config = {
   botUserName: process.env.BOT_USERNAME ?? "EmailAssistant",
   ownerEmail: (process.env.OWNER_EMAIL ?? "akhilindraganti27@gmail.com").toLowerCase(),
   ownerName: process.env.OWNER_NAME ?? "Akhil",
+  ownerTimezone: process.env.OWNER_TIMEZONE ?? "America/Chicago",
   autoDraft: process.env.AUTO_DRAFT !== "false",
   geminiModel: process.env.GEMINI_MODEL ?? "gemini-3.8-flash",
   geminiFallbackModels: (

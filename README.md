@@ -76,7 +76,7 @@ Copy `.env.example` to `.env.local` for local development and configure the same
 
 | Variable | Required | Notes |
 | --- | --- | --- |
-| `OWNER_EMAIL` / `OWNER_NAME` / `BOT_USERNAME` | yes | Owner identity and bot handle |
+| `OWNER_EMAIL` / `OWNER_NAME` / `OWNER_TIMEZONE` / `BOT_USERNAME` | yes | Owner identity, timezone (default `America/Chicago`), and bot handle |
 | `GOOGLE_CHAT_CREDENTIALS` | yes | Service account JSON (single line/escaped) |
 | `GOOGLE_CHAT_PROJECT_NUMBER` | yes | GCP project number for webhook auth |
 | `GOOGLE_CHAT_WORKSPACE_ADDON_SERVICE_ACCOUNT_EMAIL` | yes | `service-<project-number>@gcp-sa-gsuiteaddons.iam.gserviceaccount.com` |
@@ -120,7 +120,9 @@ Do **not** add a billing account to the GCP project or upgrade Vercel/Upstash to
 | `my writing style` | Displays your learned writing voice profile |
 | `brief me` | Daily briefing: important emails, calendar (48h), Drive changes (24h), low-priority summary, draft links |
 | `important` | Important unread emails + upcoming events (24h) now |
-| `calendar` / `agenda` / `what's on my calendar?` | Next 48 hours of calendar events |
+| `calendar` / `agenda` / `what's on my calendar?` | Next 48 hours of calendar events (ask naturally for past meetings too, e.g. last 30 days) |
+| `reminders` | List active reminders (say `remind me on Jan 19 about ...` to set one; pings on the due date during the daily check) |
+| `lessons` | Show rules learned from past mistakes & corrections |
 | `draft a reply to <name\|email\|latest> [about ...]` | Creates a Gmail draft reply in your voice (never sends) |
 | `draft an email to <address> about <topic>` | Creates a new Gmail draft in your voice (never sends) |
 | `status` | Shows Gmail, Calendar, Drive, Chat, Gemini, Redis, writing voice, auto-draft, notification space, last briefing |
@@ -188,6 +190,8 @@ src/
     format.ts       command parser + message formatting
     gmail.ts        Gmail API + Apps Script bridge transport
     google.ts       OAuth/Chat clients, owner space, proactive Chat messages
+    memory.ts       persistent learned lessons + rolling chat history
+    reminders.ts    persistent reminders delivered on due date via cron
     state.ts        Upstash Redis / memory state adapter
     voice.ts        learns & caches writing voice profile from sent mail
     workspace.ts    Calendar + Drive via Apps Script bridge

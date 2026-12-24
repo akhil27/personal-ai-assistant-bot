@@ -17,10 +17,13 @@ import {
   formatBriefing,
   formatDraftConfirmation,
   formatDriveFiles,
+  formatDueRemindersSection,
   formatEventWhen,
   formatImportantAlert,
+  formatLessons,
   formatMailboxList,
   formatMailboxOverview,
+  formatReminders,
   formatWritingStyle,
   helpText,
   parseCommand,
@@ -43,6 +46,16 @@ import {
   rememberOwnerSpace,
   sendChatMessage,
 } from "@/lib/google";
+import {
+  appendConversationHistory,
+  formatLessonsForPrompt,
+  loadLessons,
+} from "@/lib/memory";
+import {
+  getDueReminders,
+  listActiveReminders,
+  markRemindersNotified,
+} from "@/lib/reminders";
 import { stateGet, stateSet } from "@/lib/state";
 import type {
   BriefingResult,
@@ -207,10 +220,11 @@ async function getStyleSafe(
 }
 
 export async function runBriefing(): Promise<BriefingResult> {
-  const [emails, workspace, style] = await Promise.all([
+  const [emails, workspace, style, dueReminders] = await Promise.all([
     getUnreadInbox({ days: 2, maxResults: 15 }),
     getWorkspaceSnapshot({ calendarHours: 48, driveHours: 24 }),
     getStyleSafe(false),
+    getDueReminders().catch(() => []),
   ]);
   const analysis: InboxAnalysis = await analyzeEmails(
     emails,
@@ -218,7 +232,7 @@ export async function runBriefing(): Promise<BriefingResult> {
     style,
   );
   const drafts = await autoDraftReplies(emails, analysis.emails);
-  const text = formatBriefing({
+  const briefingBody = formatBriefing({
     overview: analysis.overview,
     emails,
     analyses: analysis.emails,
@@ -226,6 +240,13 @@ export async function runBriefing(): Promise<BriefingResult> {
     usedAi: analysis.usedAi,
     workspace,
   });
+  const reminderBlock = formatDueRemindersSection(dueReminders);
+  const text = reminderBlock ? `${reminderBlock}\n\n${briefingBody}` : briefingBody;
+  if (dueReminders.length) {
+    await markRemindersNotified(dueReminders.map((r) => r.id)).catch((err) =>
+      console.error("Failed to mark reminders notified:", err),
+    );
+  }
   await markSeen(analysis.emails.filter((a) => a.important).map((a) => a.id));
   await markSeenEvents(workspace.calendar.map(eventKey));
   try {
@@ -262,10 +283,11 @@ export async function runImportantScan(options?: {
   onlyNew?: boolean;
 }): Promise<ImportantScanResult> {
   const onlyNew = options?.onlyNew ?? true;
-  const [emails, events, style] = await Promise.all([
+  const [emails, events, style, dueReminders] = await Promise.all([
     getUnreadInbox({ days: 2, maxResults: 20 }),
     getUpcomingEventsSafe(24),
     getStyleSafe(false),
+    onlyNew ? getDueReminders().catch(() => []) : Promise.resolve([]),
   ]);
   const analysis = await analyzeEmails(emails, undefined, style);
   const important = analysis.emails.filter((a) => a.important);
@@ -276,7 +298,7 @@ export async function runImportantScan(options?: {
     ? events.filter((event) => !seenEvents.has(eventKey(event)))
     : events;
 
-  if (!selected.length && !selectedEvents.length) {
+  if (!selected.length && !selectedEvents.length && !dueReminders.length) {
     if (onlyNew) {
       return { text: "", emails, analyses: selected, drafts: [], usedAi: analysis.usedAi };
     }
@@ -290,7 +312,7 @@ export async function runImportantScan(options?: {
   }
 
   const drafts = await autoDraftReplies(emails, selected);
-  const text = formatImportantAlert(
+  const alertBody = formatImportantAlert(
     emails,
     selected,
     drafts,
@@ -298,11 +320,18 @@ export async function runImportantScan(options?: {
       ? `New since your last check · ${new Date().toLocaleDateString("en-US", {
           month: "short",
           day: "numeric",
-          timeZone: "America/New_York",
+          timeZone: config.ownerTimezone,
         })}`
       : undefined,
     selectedEvents,
   );
+  const reminderBlock = formatDueRemindersSection(dueReminders);
+  const text = [reminderBlock, alertBody].filter(Boolean).join("\n\n");
+  if (dueReminders.length) {
+    await markRemindersNotified(dueReminders.map((r) => r.id)).catch((err) =>
+      console.error("Failed to mark reminders notified:", err),
+    );
+  }
   await markSeen(important.map((a) => a.id));
   await markSeenEvents(selectedEvents.map(eventKey));
   return { text, emails, analyses: selected, drafts, usedAi: analysis.usedAi };
@@ -351,21 +380,31 @@ function styleNote(style: WritingStyleProfile | null, usedAi: boolean): string |
 }
 
 async function runDraftReply(target: string, instruction?: string): Promise<string> {
-  const [email, style] = await Promise.all([
+  const [email, style, lessons] = await Promise.all([
     resolveEmailForReply(target),
     getStyleSafe(true),
+    loadLessons().catch(() => []),
   ]);
-  const { body, usedAi } = await draftReplyForEmail(email, instruction, style);
+  const { body, usedAi } = await draftReplyForEmail(
+    email,
+    instruction,
+    style,
+    formatLessonsForPrompt(lessons),
+  );
   const draft = await createDraftReply(email, body);
   return formatDraftConfirmation(draft, styleNote(style, usedAi));
 }
 
 async function runDraftNew(to: string, instruction: string): Promise<string> {
-  const style = await getStyleSafe(true);
+  const [style, lessons] = await Promise.all([
+    getStyleSafe(true),
+    loadLessons().catch(() => []),
+  ]);
   const composed = await composeEmailDraft({
     to,
     instructions: instruction,
     styleProfile: style,
+    lessonsText: formatLessonsForPrompt(lessons),
   });
   const draft = await createNewDraft({
     to: composed.to,
@@ -432,11 +471,12 @@ export async function handleAssistantMessage(
           redis: Boolean(process.env.REDIS_URL),
           autoDraft: config.autoDraft,
           lastBriefing: last?.at
-            ? `${new Date(last.at).toLocaleString("en-US", {
+            ? new Date(last.at).toLocaleString("en-US", {
                 dateStyle: "medium",
                 timeStyle: "short",
-                timeZone: "America/New_York",
-              })} ET`
+                timeZone: config.ownerTimezone,
+                timeZoneName: "short",
+              })
             : null,
           writingStyle: style
             ? { sampleCount: style.sampleCount, learnedAt: style.learnedAt }
@@ -475,16 +515,28 @@ export async function handleAssistantMessage(
         const profile = await getCachedWritingStyle();
         return formatWritingStyle(profile, false);
       }
+      case "lessons":
+        return formatLessons(await loadLessons());
+      case "reminders":
+        return formatReminders(await listActiveReminders());
       case "agenda": {
         const events = await getUpcomingEventsSafe(48);
-        return formatAgenda(events, isCalendarConfigured());
+        const reply = formatAgenda(events, isCalendarConfigured());
+        await appendConversationHistory(channelId, rawText, reply);
+        return reply;
       }
-      case "draftReply":
-        return await runDraftReply(command.target, command.instruction);
-      case "draftNew":
-        return await runDraftNew(command.to, command.instruction);
+      case "draftReply": {
+        const reply = await runDraftReply(command.target, command.instruction);
+        await appendConversationHistory(channelId, rawText, reply);
+        return reply;
+      }
+      case "draftNew": {
+        const reply = await runDraftNew(command.to, command.instruction);
+        await appendConversationHistory(channelId, rawText, reply);
+        return reply;
+      }
       case "chat":
-        return await runAgentChat(command.text);
+        return await runAgentChat(command.text, channelId);
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
