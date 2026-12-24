@@ -77,6 +77,95 @@ async function geminiRequest(
   }
 }
 
+export interface GeminiToolDeclaration {
+  name: string;
+  description: string;
+  parameters: {
+    type: "OBJECT";
+    properties: Record<string, Record<string, unknown>>;
+    required?: string[];
+  };
+}
+
+export interface GeminiPart {
+  text?: string;
+  functionCall?: {
+    id?: string;
+    name: string;
+    args?: Record<string, unknown>;
+  };
+  functionResponse?: {
+    id?: string;
+    name: string;
+    response: Record<string, unknown>;
+  };
+  [key: string]: unknown;
+}
+
+export interface GeminiContent {
+  role: "user" | "model";
+  parts: GeminiPart[];
+}
+
+/**
+ * Runs one step of Gemini function-calling, returning the raw `content` object
+ * (preserving thoughtSignature and tool call IDs for multi-turn replay) plus
+ * which model answered so later steps in the same turn can skip 503'ing models.
+ */
+export async function geminiToolStep(options: {
+  system: string;
+  contents: GeminiContent[];
+  tools: GeminiToolDeclaration[];
+  temperature?: number;
+  preferredModel?: string;
+}): Promise<{ content: GeminiContent; model: string } | null> {
+  const key = getGeminiKey();
+  if (!key) return null;
+  const defaults = candidateModels();
+  const models = options.preferredModel
+    ? [options.preferredModel, ...defaults.filter((m) => m !== options.preferredModel)]
+    : defaults;
+
+  for (const model of models) {
+    try {
+      const timeoutMs = /flash-lite/.test(model) ? 25_000 : 8_000;
+      const res = await fetch(
+        `${GEMINI_ENDPOINT}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: options.system }] },
+            contents: options.contents,
+            tools: [{ functionDeclarations: options.tools }],
+            generationConfig: {
+              temperature: options.temperature ?? 0.2,
+            },
+          }),
+          signal: AbortSignal.timeout(timeoutMs),
+        },
+      );
+      if (!res.ok) {
+        const body = await res.text().catch(() => "");
+        console.error(
+          `Gemini tool ${model} failed (${res.status}): ${body.slice(0, 300)}`,
+        );
+        continue;
+      }
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: GeminiContent }>;
+      };
+      const content = data.candidates?.[0]?.content;
+      if (content?.parts?.length) {
+        return { content, model };
+      }
+    } catch (error) {
+      console.error(`Gemini tool ${model} error:`, error);
+    }
+  }
+  return null;
+}
+
 export async function geminiGenerate(options: GeminiOptions): Promise<string | null> {
   const key = getGeminiKey();
   if (!key) return null;

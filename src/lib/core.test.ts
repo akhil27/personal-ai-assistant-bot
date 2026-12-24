@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildFallbackSearchQuery } from "@/lib/agent";
 import { fallbackInboxAnalysis, heuristicAnalysis, stylePromptText } from "@/lib/ai";
 import {
   formatBriefing,
@@ -418,5 +419,24 @@ describe("mailbox, drive, and voice helpers", () => {
     expect(stylePromptText(profile)).toContain("warm and concise");
     expect(formatWritingStyle(profile, true)).toContain("Learned your writing voice!");
     expect(formatWritingStyle(null)).toContain("learn my voice");
+  });
+
+  it("builds smart fallback Gmail search queries for natural questions", () => {
+    const recruiter = buildFallbackSearchQuery(
+      "did any recruiter or hiring manager message me in last 1 month",
+    );
+    expect(recruiter).toContain("recruiter");
+    expect(recruiter).toContain('"hiring manager"');
+    expect(recruiter).toContain("newer_than:30d");
+    expect(recruiter).toContain("-in:spam");
+
+    const plain = buildFallbackSearchQuery("hiring manager");
+    expect(plain).toContain('"hiring manager"');
+    expect(plain).toContain("-in:spam");
+
+    const invoice = buildFallbackSearchQuery("any invoice from Acme last week?");
+    expect(invoice).toContain("invoice");
+    expect(invoice).toContain("acme");
+    expect(invoice).toContain("newer_than:7d");
   });
 });

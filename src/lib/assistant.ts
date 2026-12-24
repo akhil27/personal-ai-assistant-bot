@@ -1,6 +1,6 @@
+import { runAgentChat } from "@/lib/agent";
 import {
   analyzeEmails,
-  assistantReply,
   composeEmailDraft,
   draftReplyForEmail,
 } from "@/lib/ai";
@@ -484,7 +484,7 @@ export async function handleAssistantMessage(
       case "draftNew":
         return await runDraftNew(command.to, command.instruction);
       case "chat":
-        return await assistantReply(command.text);
+        return await runAgentChat(command.text);
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

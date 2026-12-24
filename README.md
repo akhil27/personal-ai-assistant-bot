@@ -180,6 +180,7 @@ src/
     auth/google/{route,callback/route}.ts
     webhooks/[platform]/route.ts
   lib/
+    agent.ts        Gemini tool-calling loop over live Gmail, Calendar, Drive & drafts
     ai.ts           Gemini free models + heuristics + draft generation
     assistant.ts    briefing, important scan, cron tasks, command router
     bot.ts          Chat SDK bot, Google Chat handlers, owner check
