@@ -1,0 +1,31 @@
+{
+  "name": "personal-ai-assistant-bot",
+  "description": "Personal AI email assistant for Google Chat — briefings, auto-drafts, and important-email alerts.",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@chat-adapter/gchat": "^4.49.0",
+    "@chat-adapter/state-memory": "^4.49.0",
+    "@chat-adapter/state-redis": "^4.49.0",
+    "chat": "^4.49.0",
+    "googleapis": "^191.0.0",
+    "next": "^16.2.3",
+    "react": "^19.2.5",
+    "react-dom": "^19.2.5"
+  },
+  "devDependencies": {
+    "@chat-adapter/tests": "^4.49.0",
+    "@types/node": "^25.6.0",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "typescript": "^6.0.2",
+    "vitest": "^5.1.2"
+  }
+}
