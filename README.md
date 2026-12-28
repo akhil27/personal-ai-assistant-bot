@@ -21,17 +21,25 @@ Live status page served from your Vercel deployment showing every connected serv
 
 ![Web status dashboard showing connected Gmail, Calendar, Drive, Google Chat, Gemini AI, Redis, and daily cron badges](assets/screenshots/web-dashboard.png)
 
-### Daily Briefing in Google Chat *(sample data preview)*
-Automated morning summary combining due reminders, prioritized unread emails, ready-to-review Gmail draft links, next 48h Calendar events, and recent Drive changes.
+### Daily Briefing in Google Chat
+Automated morning summary in Google Chat with prioritized emails, reasons, and inbox overview. *(All personal names, email subjects, and account details blurred for privacy.)*
 
-![Google Chat daily briefing showing a due reminder, important emails with a draft link, upcoming calendar events, and Drive updates](assets/screenshots/chat-briefing.png)
+![Real Google Chat daily briefing screenshot with all personal and email details blurred](assets/screenshots/chat-briefing.png)
 
-### Live Tool-Calling Assistant *(sample data preview)*
-Ask natural questions — the assistant actually queries Gmail, past &amp; future Calendar, Drive, reminders, and drafts replies in your learned writing voice.
+### Recruiter & Hiring Manager Search
+Ask natural questions like *"did any recruiter or hiring manager message me in last 1 month"* — the assistant searches Gmail live using Gemini tool-calling and separates direct outreach from automated job digests. *(All sender names, companies, and subjects blurred.)*
 
-![Google Chat assistant handling natural recruiter search, past 30-day calendar check, contextual reminder creation, and a reply draft written in the owner's voice](assets/screenshots/chat-assistant.png)
+![Real Google Chat recruiter search screenshot with all recruiter names, companies, and email contents blurred](assets/screenshots/chat-recruiter-search.png)
 
-> *The Google Chat previews above use fictional sample data so no private emails or contacts are exposed in this repository.*
+### Writing-Voice Learning (`learn my voice`)
+Studies up to 25 recent sent emails (stripping quoted replies) and summarizes your tone, sentence rhythm, greetings, sign-offs, and writing habits. *(Personal details and quoted phrases blurred.)*
+
+![Real Google Chat learn my voice screenshot showing writing style profile with personal phrases blurred](assets/screenshots/chat-voice.png)
+
+### Draft-Only Email Creation (`draft saved in Gmail`)
+Creates replies and new drafts right in Gmail in your learned voice — **never sends email on its own**. *(Recipient email and names blurred.)*
+
+![Real Google Chat draft confirmation screenshot with recipient email and names blurred](assets/screenshots/chat-draft.png)
 
 ---
 
